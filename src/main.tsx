@@ -22,6 +22,7 @@ function App() {
   const admin = perfil.rol === 'admin'
   const recepcion = admin || perfil.rol === 'recepcion'
   const tecnico = perfil.rol === 'tecnico'
+  const puedeVerEstacionTecnica = recepcion || tecnico
   return (
     <div className="min-h-screen md:flex">
       <nav className="flex flex-wrap items-center gap-3 border-b border-white/10 bg-black/30 p-4 backdrop-blur-xl md:w-64 md:flex-col md:items-stretch md:border-r md:border-b-0">
@@ -35,7 +36,7 @@ function App() {
         <NavLink to="/" className="enlace">Inicio</NavLink>
         {recepcion && <NavLink to="/clientes" className="enlace">Clientes</NavLink>}
         {recepcion && <NavLink to="/ordenes" className="enlace">Órdenes</NavLink>}
-        {tecnico && <NavLink to="/tecnico" className="enlace">Mis órdenes</NavLink>}
+        {puedeVerEstacionTecnica && <NavLink to="/tecnico" className="enlace">{tecnico ? 'Mis órdenes' : 'Estación técnica'}</NavLink>}
         {admin && <NavLink to="/usuarios" className="enlace">Usuarios</NavLink>}
         <button className="mt-2 text-left text-sm text-stone-400 hover:text-white md:mt-auto" onClick={() => signOut(auth)}>Cerrar sesión</button>
       </nav>
@@ -67,12 +68,17 @@ function App() {
                 <h2 className="mt-2 text-xl font-semibold">Mis órdenes asignadas</h2>
                 <p className="mt-1 text-sm text-stone-400">Actualiza el avance, solicita repuestos y revisa el historial.</p>
               </NavLink>}
+              {recepcion && <NavLink to="/tecnico" className="panel block hover:border-orange-400">
+                <p className="eyebrow">Vista de trabajo</p>
+                <h2 className="mt-2 text-xl font-semibold">Estación técnica</h2>
+                <p className="mt-1 text-sm text-stone-400">Consulta el detalle y el historial de todas las órdenes.</p>
+              </NavLink>}
             </section>
           } />
           <Route path="/clientes" element={recepcion ? <Clientes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes" element={recepcion ? <Ordenes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes/:id/comprobante" element={recepcion ? <Comprobante /> : <Navigate to="/" replace />} />
-          <Route path="/tecnico" element={tecnico ? <Tecnico /> : <Navigate to="/" replace />} />
+          <Route path="/tecnico" element={puedeVerEstacionTecnica ? <Tecnico /> : <Navigate to="/" replace />} />
           <Route path="/usuarios" element={admin ? <Usuarios /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

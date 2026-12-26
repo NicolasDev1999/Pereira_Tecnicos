@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, where,
 } from 'firebase/firestore'
@@ -22,6 +22,8 @@ interface Orden {
   falla: string
   estado: Estado
   prioridad: string
+  tecnicoId?: string | null
+  tecnicoNombre?: string | null
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
   creadoEn: Timestamp | Date
@@ -131,12 +133,120 @@ function HistorialOrden({ id }: { id: string }) {
   )
 }
 
+function HerramientasAudio() {
+  const [frecuencia, setFrecuencia] = useState('440')
+  const [onda, setOnda] = useState<OscillatorType>('sine')
+  const [busquedaYoutube, setBusquedaYoutube] = useState('prueba de audio')
+  const [reproduciendo, setReproduciendo] = useState(false)
+  const [aviso, setAviso] = useState('')
+  const contextoRef = useRef<AudioContext | null>(null)
+  const osciladorRef = useRef<OscillatorNode | null>(null)
+
+  function detenerTono() {
+    osciladorRef.current?.stop()
+    osciladorRef.current?.disconnect()
+    osciladorRef.current = null
+    setReproduciendo(false)
+  }
+
+  async function reproducirTono() {
+    const hz = Number(frecuencia)
+    if (!Number.isFinite(hz) || hz < 20 || hz > 20000) {
+      setAviso('La frecuencia debe estar entre 20 y 20.000 Hz.')
+      return
+    }
+    if (typeof window.AudioContext === 'undefined') {
+      setAviso('Este navegador no permite generar tonos de prueba.')
+      return
+    }
+
+    detenerTono()
+    try {
+      const contexto = contextoRef.current ?? new AudioContext()
+      contextoRef.current = contexto
+      await contexto.resume()
+      const oscilador = contexto.createOscillator()
+      const volumen = contexto.createGain()
+      oscilador.type = onda
+      oscilador.frequency.setValueAtTime(hz, contexto.currentTime)
+      volumen.gain.setValueAtTime(0.05, contexto.currentTime)
+      oscilador.connect(volumen)
+      volumen.connect(contexto.destination)
+      oscilador.start()
+      osciladorRef.current = oscilador
+      setReproduciendo(true)
+      setAviso('')
+    } catch (error) {
+      console.error('No se pudo reproducir el tono de prueba.', error)
+      setAviso('No se pudo iniciar el audio. Verifica el permiso de sonido del navegador.')
+    }
+  }
+
+  useEffect(() => () => {
+    osciladorRef.current?.stop()
+    osciladorRef.current?.disconnect()
+    const contexto = contextoRef.current
+    if (contexto && contexto.state !== 'closed') {
+      void contexto.close().catch(error => console.error('No se pudo cerrar el audio de prueba.', error))
+    }
+  }, [])
+
+  return (
+    <section className="panel grid gap-4">
+      <div>
+        <p className="eyebrow">Diagnóstico</p>
+        <h2 className="mt-1 text-xl font-semibold">Herramientas de audio</h2>
+        <p className="mt-1 text-sm text-slate-400">Baja el volumen antes de probar. El tono se genera en este navegador.</p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid content-start gap-3">
+          <h3 className="font-medium">Generador de tonos</h3>
+          <label>Frecuencia (Hz)
+            <input className="campo" type="number" min="20" max="20000" step="1" value={frecuencia}
+              onChange={e => setFrecuencia(e.target.value)} />
+          </label>
+          <div className="flex flex-wrap gap-2" aria-label="Frecuencias de prueba">
+            {[100, 440, 1000, 5000].map(hz =>
+              <button key={hz} type="button" className="boton-secundario" onClick={() => setFrecuencia(String(hz))}>
+                {hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`}
+              </button>)}
+          </div>
+          <label>Forma de onda
+            <select className="campo" value={onda} onChange={e => setOnda(e.target.value as OscillatorType)}>
+              <option value="sine">Senoidal</option>
+              <option value="square">Cuadrada</option>
+              <option value="triangle">Triangular</option>
+              <option value="sawtooth">Diente de sierra</option>
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="boton" disabled={reproduciendo} onClick={reproducirTono}>Reproducir tono</button>
+            <button type="button" className="boton-secundario" disabled={!reproduciendo} onClick={detenerTono}>Detener</button>
+          </div>
+        </div>
+        <form action="https://www.youtube.com/results" method="get" target="_blank" rel="noreferrer" className="grid content-start gap-3">
+          <h3 className="font-medium">Buscar pruebas en YouTube</h3>
+          <label htmlFor="busqueda-youtube">Consulta</label>
+          <input id="busqueda-youtube" className="campo mt-0" type="search" name="search_query"
+            value={busquedaYoutube} onChange={e => setBusquedaYoutube(e.target.value)}
+            placeholder="Ej. prueba de canales estéreo" />
+          <button type="submit" className="boton-secundario" disabled={!busquedaYoutube.trim()}>Buscar en YouTube</button>
+          <p className="text-sm text-slate-400">Abre los resultados de YouTube; no requiere API ni clave.</p>
+        </form>
+      </div>
+      {aviso && <p role="status" className="text-amber-300">{aviso}</p>}
+    </section>
+  )
+}
+
 function TarjetaOrden({
-  orden, registro, editable, ocupado, onCambiarEstado, onGuardarRegistro,
+  orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro,
 }: {
   orden: Orden
   registro?: RegistroTecnico
   editable: boolean
+  mostrarNotas: boolean
+  verHistorial: boolean
   ocupado: boolean
   onCambiarEstado: (orden: Orden, estado: Estado, comentario: string) => Promise<void>
   onGuardarRegistro: (orden: Orden, nota: string, archivado: boolean) => Promise<void>
@@ -186,6 +296,7 @@ function TarjetaOrden({
           <p><strong>Recibido:</strong><br />{fechaTexto(orden.creadoEn)}</p>
           <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
           <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
+          {verHistorial && <p><strong>Técnico asignado:</strong><br />{orden.tecnicoNombre || 'Sin asignar'}</p>}
         </div>
 
         {editable && acciones.length > 0 && <div className="grid gap-3 border-t border-slate-700 pt-3">
@@ -209,7 +320,7 @@ function TarjetaOrden({
 
         {orden.estado === 'listo' && <p className="text-sm text-emerald-300">La recepción registrará la entrega al cliente.</p>}
         {orden.estado === 'no_reparable' && <p className="alerta alerta--roja text-sm">La orden queda pendiente de devolución por recepción.</p>}
-        <details className="border-t border-slate-700 pt-3">
+        {mostrarNotas && <details className="border-t border-slate-700 pt-3">
           <summary className="cursor-pointer font-medium text-orange-300">
             Notas personales{nota ? ' · Nota guardada' : ''} <span className="text-sm text-slate-400">(solo tú las ves)</span>
           </summary>
@@ -234,8 +345,8 @@ function TarjetaOrden({
                 <p className="mt-2 text-slate-500">Esta orden ya no está asignada a tu usuario; el registro es de solo lectura.</p>
               </div>}
           </div>
-        </details>
-        {editable && abierta && <HistorialOrden id={orden.id} />}
+        </details>}
+        {verHistorial && abierta && <HistorialOrden id={orden.id} />}
       </div>
     </details>
   )
@@ -243,6 +354,8 @@ function TarjetaOrden({
 
 export default function Tecnico() {
   const { user, perfil } = useSesion()
+  const puedeVerTodas = perfil?.rol === 'admin' || perfil?.rol === 'recepcion'
+  const esTecnico = perfil?.rol === 'tecnico'
   const [ordenes, setOrdenes] = useState<Orden[] | null>(null)
   const [registros, setRegistros] = useState<Record<string, RegistroTecnico> | null>(null)
   const [avisoOrdenes, setAvisoOrdenes] = useState('')
@@ -253,11 +366,14 @@ export default function Tecnico() {
   const [pestana, setPestana] = useState<'asignadas' | 'repuestos' | 'no_reparables' | 'entregadas' | 'archivo'>('asignadas')
 
   useEffect(() => {
-    if (!user) {
+    if (!user || (!puedeVerTodas && !esTecnico)) {
       setOrdenes([])
       return
     }
-    return onSnapshot(query(collection(db, 'repairOrders'), where('tecnicoId', '==', user.uid)),
+    const consulta = puedeVerTodas
+      ? query(collection(db, 'repairOrders'))
+      : query(collection(db, 'repairOrders'), where('tecnicoId', '==', user.uid))
+    return onSnapshot(consulta,
       snapshot => {
         setOrdenes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Orden))
           .sort((a, b) => {
@@ -270,12 +386,12 @@ export default function Tecnico() {
       error => {
         console.error('No se pudieron cargar las órdenes asignadas.', error)
         setOrdenes([])
-        setAvisoOrdenes('No se pudieron cargar tus órdenes. Verifica que se hayan publicado las reglas actualizadas de Firestore.')
+        setAvisoOrdenes(`${esTecnico ? 'No se pudieron cargar tus órdenes' : 'No se pudieron cargar las órdenes del taller'}. Verifica que se hayan publicado las reglas actualizadas de Firestore.`)
       })
-  }, [user])
+  }, [user, puedeVerTodas, esTecnico])
 
   useEffect(() => {
-    if (!user) {
+    if (!user || !esTecnico) {
       setRegistros({})
       return
     }
@@ -290,7 +406,7 @@ export default function Tecnico() {
         setRegistros({})
         setAvisoRegistros('No se pudieron cargar tus notas o archivo. Verifica las reglas actualizadas de Firestore.')
       })
-  }, [user])
+  }, [user, esTecnico])
 
   const ordenesVisibles = useMemo(() => {
     const termino = normalizar(busqueda)
@@ -300,6 +416,20 @@ export default function Tecnico() {
       .filter(registro => registro.archivado && !idsAsignados.has(registro.id))
       .map(registro => ({ id: registro.id, ...registro.resumen } as Orden))
     return [...asignadas, ...archivoGuardado].filter(orden => {
+      if (!esTecnico) {
+        if (!termino) return true
+        return [
+          orden.numero,
+          orden.clienteNombre,
+          orden.clienteCorreo ?? '',
+          orden.clienteTelefono,
+          orden.clienteId ?? '',
+          codigoCliente(orden.clienteId ?? ''),
+          orden.equipo,
+          orden.falla,
+          orden.tecnicoNombre ?? '',
+        ].some(valor => normalizar(valor).includes(termino))
+      }
       const estaArchivada = registros?.[orden.id]?.archivado === true
       const entregada = orden.estado === 'entregado'
       if (pestana === 'asignadas' && (estaArchivada || entregada
@@ -320,7 +450,7 @@ export default function Tecnico() {
         orden.falla,
       ].some(valor => normalizar(valor).includes(termino))
     })
-  }, [ordenes, registros, busqueda, pestana])
+  }, [ordenes, registros, busqueda, pestana, esTecnico])
 
   const idsAsignados = new Set((ordenes ?? []).map(orden => orden.id))
   const cantidadArchivadas = Object.values(registros ?? {}).filter(registro => registro.archivado).length
@@ -457,25 +587,36 @@ export default function Tecnico() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="eyebrow">Estación técnica</p>
-          <h1 className="mt-2 text-3xl font-bold">Mi espacio de trabajo</h1>
-          <p className="mt-1 text-sm text-stone-400">Hola, {perfil?.nombre}. Actualiza el flujo y deja alertas claras para recepción.</p>
+          <h1 className="mt-2 text-3xl font-bold">{esTecnico ? 'Mi espacio de trabajo' : 'Órdenes del taller'}</h1>
+          <p className="mt-1 text-sm text-stone-400">{esTecnico
+            ? `Hola, ${perfil?.nombre}. Actualiza el flujo y deja alertas claras para recepción.`
+            : 'Consulta los detalles y el historial de todas las órdenes.'}</p>
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="panel"><p className="eyebrow">En proceso</p><p className="mt-2 text-2xl font-bold">{cantidadAsignadas}</p></div>
-        <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Repuestos</p><p className="mt-2 text-2xl font-bold">{cantidadRepuestos}</p></div>
-        <div className="panel border-red-500/30"><p className="eyebrow text-red-300">No reparables</p><p className="mt-2 text-2xl font-bold">{cantidadNoReparables}</p></div>
-        <div className="panel"><p className="eyebrow">Archivo personal</p><p className="mt-2 text-2xl font-bold">{cantidadArchivadas}</p></div>
-      </div>
+      {esTecnico
+        ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="panel"><p className="eyebrow">En proceso</p><p className="mt-2 text-2xl font-bold">{cantidadAsignadas}</p></div>
+          <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Repuestos</p><p className="mt-2 text-2xl font-bold">{cantidadRepuestos}</p></div>
+          <div className="panel border-red-500/30"><p className="eyebrow text-red-300">No reparables</p><p className="mt-2 text-2xl font-bold">{cantidadNoReparables}</p></div>
+          <div className="panel"><p className="eyebrow">Archivo personal</p><p className="mt-2 text-2xl font-bold">{cantidadArchivadas}</p></div>
+        </div>
+        : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="panel"><p className="eyebrow">Órdenes</p><p className="mt-2 text-2xl font-bold">{ordenes?.length ?? 0}</p></div>
+          <div className="panel"><p className="eyebrow">Sin técnico</p><p className="mt-2 text-2xl font-bold">{(ordenes ?? []).filter(orden => !orden.tecnicoId).length}</p></div>
+          <div className="panel"><p className="eyebrow">En proceso</p><p className="mt-2 text-2xl font-bold">{(ordenes ?? []).filter(orden => ['diagnostico', 'reparacion'].includes(orden.estado)).length}</p></div>
+          <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Pendientes de entrega</p><p className="mt-2 text-2xl font-bold">{(ordenes ?? []).filter(orden => ['listo', 'no_reparable'].includes(orden.estado)).length}</p></div>
+        </div>}
 
-      <label>Buscar en tus órdenes y archivo
+      <HerramientasAudio />
+
+      <label>{esTecnico ? 'Buscar en tus órdenes y archivo' : 'Buscar en todas las órdenes'}
         <input className="campo" type="search" value={busqueda}
           onChange={e => setBusqueda(e.target.value)}
           placeholder="Recibo, ID de cliente, nombre, teléfono, correo, equipo o falla" />
       </label>
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Órdenes del técnico">
+      {esTecnico && <div className="flex flex-wrap gap-2" role="tablist" aria-label="Órdenes del técnico">
         <button role="tab" aria-selected={pestana === 'asignadas'}
           className="boton--filtro" onClick={() => setPestana('asignadas')}>En proceso ({cantidadAsignadas})</button>
         <button role="tab" aria-selected={pestana === 'repuestos'}
@@ -488,18 +629,22 @@ export default function Tecnico() {
         <button role="tab" aria-selected={pestana === 'archivo'}
           className="boton--filtro"
           onClick={() => setPestana('archivo')}>Archivo personal ({cantidadArchivadas})</button>
-      </div>
+      </div>}
 
       {avisoOrdenes && <p role="alert" className="text-amber-300">{avisoOrdenes}</p>}
       {avisoRegistros && <p role="alert" className="text-amber-300">{avisoRegistros}</p>}
       {avisoAccion && <p role="status" className="text-orange-300">{avisoAccion}</p>}
 
-      {ordenes === null || registros === null ? <p>Cargando tus órdenes y datos personales…</p>
+      {ordenes === null || registros === null ? <p>{esTecnico ? 'Cargando tus órdenes y datos personales…' : 'Cargando las órdenes del taller…'}</p>
         : ordenesVisibles.length === 0
           ? <div className="panel text-slate-400">
             {busqueda
-              ? 'No se encontraron órdenes para esa búsqueda en esta pestaña.'
-              : pestana === 'archivo'
+              ? esTecnico
+                ? 'No se encontraron órdenes para esa búsqueda en esta pestaña.'
+                : 'No hay órdenes que coincidan con esa búsqueda.'
+              : !esTecnico
+                ? 'No hay órdenes registradas en el taller.'
+                : pestana === 'archivo'
                 ? 'Tu archivo personal está vacío. Puedes archivar una orden desde la pestaña Entregadas.'
                 : pestana === 'repuestos'
                   ? 'No tienes solicitudes de repuestos pendientes.'
@@ -512,7 +657,9 @@ export default function Tecnico() {
           : <div className="grid gap-4">
             {ordenesVisibles.map(orden =>
               <TarjetaOrden key={orden.id} orden={orden} registro={registros[orden.id]}
-                editable={idsAsignados.has(orden.id)}
+                editable={esTecnico === true && idsAsignados.has(orden.id)}
+                mostrarNotas={esTecnico === true}
+                verHistorial={puedeVerTodas || (esTecnico === true && idsAsignados.has(orden.id))}
                 ocupado={ordenOcupada === orden.id}
                 onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro} />)}
           </div>}
