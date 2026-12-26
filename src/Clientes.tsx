@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { collection, doc, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore'
 import { db } from './firebase'
-import { codigoCliente } from './formatos'
+import { codigoCliente, formatearTelefono } from './formatos'
+import { eliminarCliente } from './eliminaciones'
+import { useSesion } from './auth'
 
 interface Cliente {
   id: string
@@ -12,13 +14,17 @@ interface Cliente {
 }
 
 const formularioInicial = { nombre: '', telefono: '', correo: '', direccion: '' }
+const CLIENTES_POR_PAGINA = 20
 
 export default function Clientes() {
+  const { perfil } = useSesion()
   const [clientes, setClientes] = useState<Cliente[] | null>(null)
   const [formulario, setFormulario] = useState(formularioInicial)
   const [busqueda, setBusqueda] = useState('')
   const [aviso, setAviso] = useState('')
   const [ocupado, setOcupado] = useState(false)
+  const [eliminandoId, setEliminandoId] = useState('')
+  const [pagina, setPagina] = useState(1)
 
   useEffect(() => onSnapshot(collection(db, 'customers'),
     snapshot => {
@@ -37,6 +43,12 @@ export default function Clientes() {
       [codigoCliente(cliente.id), cliente.nombre, cliente.telefono, cliente.correo]
         .some(valor => valor?.toLocaleLowerCase().includes(termino)))
   }, [clientes, busqueda])
+  const paginas = Math.max(1, Math.ceil(visibles.length / CLIENTES_POR_PAGINA))
+  const paginaActual = Math.min(pagina, paginas)
+  const clientesPagina = visibles.slice(
+    (paginaActual - 1) * CLIENTES_POR_PAGINA,
+    paginaActual * CLIENTES_POR_PAGINA,
+  )
 
   async function crearCliente(ev: FormEvent) {
     ev.preventDefault()
@@ -80,6 +92,21 @@ export default function Clientes() {
     }
   }
 
+  async function borrarCliente(cliente: Cliente) {
+    if (!window.confirm(`¿Estás seguro de eliminar al cliente ${cliente.nombre}? Si tiene órdenes, primero tendrás que eliminarlas.`)) return
+    setEliminandoId(cliente.id)
+    setAviso('')
+    try {
+      await eliminarCliente(cliente)
+      setAviso(`Cliente ${cliente.nombre} eliminado.`)
+    } catch (error) {
+      console.error(`No se pudo eliminar al cliente ${cliente.id}.`, error)
+      setAviso(error instanceof Error ? error.message : 'No se pudo eliminar el cliente.')
+    } finally {
+      setEliminandoId('')
+    }
+  }
+
   return (
     <section className="grid gap-5">
       <div>
@@ -115,22 +142,41 @@ export default function Clientes() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold">Clientes registrados</h2>
           <input className="campo max-w-sm" aria-label="Buscar clientes" placeholder="Buscar por ID, nombre, teléfono o correo"
-            value={busqueda} onChange={e => setBusqueda(e.target.value)} />
+            value={busqueda} onChange={e => { setBusqueda(e.target.value); setPagina(1) }} />
         </div>
         {clientes === null ? <p>Cargando clientes…</p> : visibles.length === 0
           ? <p className="text-slate-400">{busqueda ? 'No hay clientes que coincidan.' : 'Aún no hay clientes registrados.'}</p>
           : <div className="overflow-x-auto">
             <table className="w-full text-left">
-              <thead><tr className="text-slate-400"><th className="py-2">ID cliente</th><th>Nombre</th><th>Teléfono</th><th>Correo</th></tr></thead>
-              <tbody>{visibles.map(cliente =>
+              <thead><tr className="text-slate-400"><th className="py-2">ID cliente</th><th>Nombre</th><th>Teléfono</th><th>Correo</th>{perfil?.rol === 'admin' && <th>Acciones</th>}</tr></thead>
+              <tbody>{clientesPagina.map(cliente =>
                 <tr key={cliente.id} className="border-t border-slate-700">
                   <td className="py-2 font-mono text-sm">{codigoCliente(cliente.id)}</td>
                   <td>{cliente.nombre}</td>
-                  <td>{cliente.telefono}</td>
+                  <td>{formatearTelefono(cliente.telefono)}</td>
                   <td>{cliente.correo || '—'}</td>
+                  {perfil?.rol === 'admin' && <td>
+                    <button className="text-sm text-red-300 underline disabled:opacity-40"
+                      disabled={Boolean(eliminandoId)}
+                      onClick={() => void borrarCliente(cliente)}>
+                      {eliminandoId === cliente.id ? 'Eliminando…' : 'Eliminar'}
+                    </button>
+                  </td>}
                 </tr>)}
               </tbody>
             </table>
+            {paginas > 1 && <div className="mt-4 flex items-center justify-between gap-3">
+              <span className="text-sm text-slate-400">
+                Mostrando {(paginaActual - 1) * CLIENTES_POR_PAGINA + 1}–{Math.min(paginaActual * CLIENTES_POR_PAGINA, visibles.length)} de {visibles.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button className="boton-secundario" disabled={paginaActual === 1}
+                  onClick={() => setPagina(actual => Math.max(1, actual - 1))}>Anterior</button>
+                <span className="text-sm text-slate-400">{paginaActual}/{paginas}</span>
+                <button className="boton-secundario" disabled={paginaActual === paginas}
+                  onClick={() => setPagina(actual => Math.min(paginas, actual + 1))}>Siguiente</button>
+              </div>
+            </div>}
           </div>}
       </div>
     </section>

@@ -4,8 +4,8 @@ import {
 } from 'firebase/firestore'
 import { db } from './firebase'
 import { useSesion } from './auth'
-import { codigoCliente, codigoCortoOrden, numeroWhatsApp } from './formatos'
-import FinanzasOrden from './FinanzasOrden'
+import { codigoCliente, codigoCortoOrden, formatearCOP, formatearTelefono, numeroWhatsApp } from './formatos'
+import FinanzasOrden, { type TipoPago } from './FinanzasOrden'
 import FlujoOrden from './FlujoOrden'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
@@ -21,6 +21,7 @@ interface Orden {
   clienteId?: string
   equipo: string
   falla: string
+  equipos?: { equipo: string; falla: string }[]
   estado: Estado
   prioridad: string
   tecnicoId?: string | null
@@ -50,6 +51,7 @@ interface ResumenOrden {
   clienteId: string
   equipo: string
   falla: string
+  equipos?: { equipo: string; falla: string }[]
   estado: Estado
   prioridad: string
   fechaEstimada: Timestamp | Date | null
@@ -192,7 +194,7 @@ function TarjetaOrden({
   onGuardarRegistro: (orden: Orden, nota: string, archivado: boolean) => Promise<void>
   onConfirmarRecepcion: (orden: Orden) => Promise<void>
   onGuardarPresupuesto: (orden: Orden, valor: number | null) => Promise<boolean>
-  onRegistrarAbono: (orden: Orden, monto: number) => Promise<boolean>
+  onRegistrarAbono: (orden: Orden, monto: number, tipo: TipoPago) => Promise<boolean>
 }) {
   const [comentario, setComentario] = useState('')
   const [nota, setNota] = useState(registro?.nota ?? '')
@@ -210,7 +212,7 @@ function TarjetaOrden({
       <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-semibold">{orden.numero} · {orden.equipo}</h2>
-          <p className="text-sm text-slate-400">{orden.clienteNombre} · {orden.clienteTelefono}</p>
+          <p className="text-sm text-slate-400">{orden.clienteNombre} · {formatearTelefono(orden.clienteTelefono)}</p>
           <p className="mt-1 font-mono text-sm font-bold text-orange-300">ID de cinta: {codigoCortoOrden(orden.numero)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -223,7 +225,7 @@ function TarjetaOrden({
         <section className="grid gap-2">
           <h3 className="font-medium">Contacto del cliente</h3>
           <p>{orden.clienteNombre} · {codigoCliente(orden.clienteId ?? '')}</p>
-          <p>{orden.clienteTelefono}</p>
+          <p>{formatearTelefono(orden.clienteTelefono)}</p>
           {orden.clienteCorreo && <p><a className="text-orange-300 underline" href={`mailto:${orden.clienteCorreo}`}>{orden.clienteCorreo}</a></p>}
           <div className="flex flex-wrap gap-2">
             <a className="rounded border border-slate-500 px-3 py-2 text-sm" href={`tel:${telefono}`}>Llamar</a>
@@ -235,11 +237,22 @@ function TarjetaOrden({
         <FlujoOrden estado={orden.estado} />
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <p><strong>Falla reportada:</strong><br />{orden.falla}</p>
+          <div className="sm:col-span-2">
+            <strong>Equipos y fallas reportadas:</strong>
+            <ul className="mt-1 grid gap-2">
+              {(orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }])
+                .map((equipo, indice) => (
+                  <li key={`${indice}-${equipo.equipo}`} className="rounded-lg border border-slate-700 p-3">
+                    <p className="font-medium">{indice + 1}. {equipo.equipo}</p>
+                    <p className="mt-1 text-sm text-slate-300">{equipo.falla}</p>
+                  </li>
+                ))}
+            </ul>
+          </div>
           <p><strong>Prioridad:</strong><br />{orden.prioridad === 'alta' ? 'Alta' : 'Normal'}</p>
           <p><strong>Recibido:</strong><br />{fechaTexto(orden.creadoEn)}</p>
           <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
-          {!verHistorial && <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>}
+          {!verHistorial && <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : formatearCOP(orden.presupuesto)}</p>}
           {verHistorial && <p><strong>Técnico asignado:</strong><br />{orden.tecnicoNombre || 'Sin asignar'}</p>}
         </div>
 
@@ -249,7 +262,7 @@ function TarjetaOrden({
           totalAbonado={orden.totalAbonado ?? 0}
           ocupado={ocupado}
           onGuardarPresupuesto={valor => onGuardarPresupuesto(orden, valor)}
-          onRegistrarAbono={monto => onRegistrarAbono(orden, monto)} />}
+          onRegistrarAbono={(monto, tipo) => onRegistrarAbono(orden, monto, tipo)} />}
 
         <section className="grid gap-2 rounded-lg border border-orange-500/25 bg-orange-500/5 p-3">
           <p><strong>ID físico del equipo:</strong> <span className="font-mono font-bold text-orange-300">{codigoCortoOrden(orden.numero)}</span></p>
@@ -476,22 +489,30 @@ export default function Tecnico() {
           comentario: comentario.trim(),
           creadoEn: ahora,
         })
-        if (actual.codigoSeguimiento) {
-          transaction.set(doc(db, 'publicOrderStatus', actual.codigoSeguimiento), {
-            orderId: orden.id,
-            numero: actual.numero,
-            equipo: actual.equipo,
-            estado: estadoNuevo,
-            fechaEstimada: actual.fechaEstimada ?? null,
-            actualizadoEn: ahora,
-          })
-        }
         return {
           numero: actual.numero as string,
           equipo: actual.equipo as string,
           estadoAnterior,
+          codigoSeguimiento: actual.codigoSeguimiento as string | undefined,
+          fechaEstimada: actual.fechaEstimada ?? null,
         }
       })
+      const fallosSecundarios: string[] = []
+      if (cambio.codigoSeguimiento) {
+        try {
+          await setDoc(doc(db, 'publicOrderStatus', cambio.codigoSeguimiento), {
+            orderId: orden.id,
+            numero: cambio.numero,
+            equipo: cambio.equipo,
+            estado: estadoNuevo,
+            fechaEstimada: cambio.fechaEstimada,
+            actualizadoEn: serverTimestamp(),
+          })
+        } catch (error) {
+          console.error(`El estado se actualizó, pero no se pudo sincronizar el seguimiento público de ${orden.numero}.`, error)
+          fallosSecundarios.push(`No se pudo actualizar el seguimiento público. ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       try {
         await setDoc(alertaRef, {
           orderId: orden.id,
@@ -510,10 +531,11 @@ export default function Tecnico() {
         })
       } catch (error) {
         console.error(`El estado se actualizó, pero no se pudo registrar la alerta de ${orden.numero}.`, error)
-        setAvisoAccion(`El estado se actualizó, pero no se pudo guardar la alerta. ${error instanceof Error ? error.message : String(error)}`)
-        return
+        fallosSecundarios.push(`No se pudo guardar la alerta para recepción y administración. ${error instanceof Error ? error.message : String(error)}`)
       }
-      setAvisoAccion(`La orden ${orden.numero} ahora está: ${ETIQUETAS_ESTADO[estadoNuevo]}.`)
+      setAvisoAccion(fallosSecundarios.length
+        ? `El estado de ${orden.numero} se actualizó a ${ETIQUETAS_ESTADO[estadoNuevo]}, pero ${fallosSecundarios.join(' ')}`
+        : `La orden ${orden.numero} ahora está: ${ETIQUETAS_ESTADO[estadoNuevo]}.`)
     } catch (error) {
       console.error(`No se pudo actualizar la orden ${orden.numero}.`, error)
       setAvisoAccion(error instanceof Error && error.message.startsWith('La orden')
@@ -589,7 +611,7 @@ export default function Tecnico() {
     }
   }
 
-  async function registrarAbono(orden: Orden, monto: number) {
+  async function registrarAbono(orden: Orden, monto: number, tipo: TipoPago = 'abono') {
     if (!user || !perfil || (!puedeVerTodas && (!esTecnico || !idsAsignados.has(orden.id)))) {
       setAvisoAccion('No tienes permiso para registrar abonos en esta orden.')
       return false
@@ -598,9 +620,6 @@ export default function Tecnico() {
       setAvisoAccion('El abono debe ser un valor mayor que cero, en pesos enteros.')
       return false
     }
-    const pagoCompletoPrevisto = orden.presupuesto !== null
-      && (orden.totalAbonado ?? 0) + monto === orden.presupuesto
-    const ventanaPago = pagoCompletoPrevisto ? window.open('about:blank', '_blank') : null
     setOrdenOcupada(orden.id)
     setAvisoAccion('')
     try {
@@ -628,39 +647,24 @@ export default function Tecnico() {
           monto,
           usuarioId: user.uid,
           usuarioNombre: perfil.nombre,
+          tipo,
           creadoEn: serverTimestamp(),
         })
         return {
           totalNuevo,
           presupuesto: typeof actual.presupuesto === 'number' ? actual.presupuesto : null,
           numero: actual.numero as string,
-          telefono: actual.clienteTelefono as string,
-          codigoSeguimiento: actual.codigoSeguimiento as string | undefined,
         }
       })
-      if (pago.presupuesto !== null && pago.totalNuevo === pago.presupuesto) {
-        const totalTexto = new Intl.NumberFormat('es-CO', {
-          style: 'currency', currency: 'COP', maximumFractionDigits: 0,
-        }).format(pago.totalNuevo)
-        const seguimiento = pago.codigoSeguimiento
-          ? `${window.location.origin}${import.meta.env.BASE_URL}consulta?codigo=${pago.codigoSeguimiento}`
-          : ''
-        const mensaje = `Hola, el pago de tu orden ${pago.numero} (ID de cinta ${codigoCortoOrden(pago.numero)}) quedó cancelado por completo. Valor cancelado: ${totalTexto}.${seguimiento ? ` Consulta el estado del equipo aquí: ${seguimiento}` : ''}`
-        const urlWhatsApp = `https://wa.me/${numeroWhatsApp(pago.telefono)}?text=${encodeURIComponent(mensaje)}`
-        if (ventanaPago) {
-          ventanaPago.opener = null
-          ventanaPago.location.href = urlWhatsApp
-        } else {
-          window.location.assign(urlWhatsApp)
-        }
-        setAvisoAccion(`Pago completo de ${pago.numero} registrado. WhatsApp quedó abierto con el mismo ID y el total cancelado.`)
+      if (tipo === 'pago_completo') {
+        setAvisoAccion(`Pago completo de ${pago.numero} registrado. El comprobante ya refleja el total cancelado; puedes enviarlo manualmente desde Comprobante.`)
+      } else if (pago.presupuesto !== null && pago.totalNuevo >= pago.presupuesto) {
+        setAvisoAccion(`El último abono completó el pago de ${pago.numero}. El comprobante ya refleja el total cancelado; puedes enviarlo manualmente desde Comprobante.`)
       } else {
-        ventanaPago?.close()
-        setAvisoAccion(`Abono de ${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(monto)} registrado en ${orden.numero}.`)
+        setAvisoAccion(`Abono de ${formatearCOP(monto)} registrado en ${orden.numero}.`)
       }
       return true
     } catch (error) {
-      ventanaPago?.close()
       console.error(`No se pudo registrar el abono de la orden ${orden.numero}.`, error)
       setAvisoAccion(error instanceof Error && error.message.startsWith('La ')
         ? error.message
@@ -694,6 +698,7 @@ export default function Tecnico() {
           clienteId: orden.clienteId ?? '',
           equipo: orden.equipo,
           falla: orden.falla,
+          equipos: orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }],
           estado: orden.estado,
           prioridad: orden.prioridad,
           fechaEstimada: orden.fechaEstimada ?? null,

@@ -1,15 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { collection, onSnapshot, orderBy, query, Timestamp } from 'firebase/firestore'
 import { db } from './firebase'
+import { formatearCOP } from './formatos'
+
+export type TipoPago = 'abono' | 'pago_completo'
 
 interface Abono {
   id: string
   monto: number
   usuarioNombre: string
   creadoEn: Timestamp | Date | null
+  tipo?: TipoPago
 }
-
-const formatoCOP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
 
 function fechaHoraTexto(valor: Timestamp | Date | null) {
   if (!valor) return 'Registrando…'
@@ -25,7 +27,7 @@ export default function FinanzasOrden({
   totalAbonado: number
   ocupado: boolean
   onGuardarPresupuesto: (valor: number | null) => Promise<boolean>
-  onRegistrarAbono: (monto: number) => Promise<boolean>
+  onRegistrarAbono: (monto: number, tipo: TipoPago) => Promise<boolean>
 }) {
   const [presupuestoTexto, setPresupuestoTexto] = useState(presupuesto === null ? '' : String(presupuesto))
   const [abonoTexto, setAbonoTexto] = useState('')
@@ -55,8 +57,8 @@ export default function FinanzasOrden({
   async function guardarPresupuesto(evento: FormEvent<HTMLFormElement>) {
     evento.preventDefault()
     const valor = presupuestoTexto.trim() === '' ? null : Number(presupuestoTexto)
-    if (valor !== null && (!Number.isFinite(valor) || valor < 0)) {
-      setAviso('El presupuesto debe ser un valor igual o mayor que cero.')
+    if (valor !== null && (!Number.isSafeInteger(valor) || valor < 0)) {
+      setAviso('El presupuesto debe ser un valor entero de pesos, igual o mayor que cero.')
       return
     }
     if (valor !== null && valor < totalAbonado) {
@@ -79,26 +81,41 @@ export default function FinanzasOrden({
       return
     }
     setAviso('')
-    if (await onRegistrarAbono(monto)) setAbonoTexto('')
+    if (await onRegistrarAbono(monto, 'abono')) setAbonoTexto('')
   }
+
+  async function marcarPagoCompleto() {
+    if (presupuesto === null) {
+      setAviso('Registra primero el presupuesto total de la orden.')
+      return
+    }
+    const restante = presupuesto - totalAbonado
+    if (!Number.isSafeInteger(restante) || restante <= 0) {
+      setAviso('El saldo debe ser un valor entero de pesos y mayor que cero.')
+      return
+    }
+    setAviso('')
+    await onRegistrarAbono(restante, 'pago_completo')
+  }
+  const pagadoCompleto = presupuesto !== null && totalAbonado >= presupuesto
 
   return (
     <section className="grid gap-4 rounded-xl border border-white/10 bg-black/15 p-4" aria-live="polite">
       <div>
         <p className="eyebrow">Presupuesto y pagos</p>
         <div className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
-          <p><strong>Presupuesto:</strong><br />{presupuesto === null ? 'Pendiente' : formatoCOP.format(presupuesto)}</p>
-          <p><strong>Total abonado:</strong><br />{formatoCOP.format(totalAbonado)}</p>
+          <p><strong>Presupuesto:</strong><br />{presupuesto === null ? 'Pendiente' : formatearCOP(presupuesto)}</p>
+          <p><strong>Total abonado:</strong><br />{formatearCOP(totalAbonado)}</p>
           {saldo !== null && <p>
             <strong>{saldo >= 0 ? 'Saldo pendiente:' : 'Excedente abonado:'}</strong><br />
-            {formatoCOP.format(Math.abs(saldo))}
+            {formatearCOP(Math.abs(saldo))}
           </p>}
         </div>
       </div>
 
       <form onSubmit={guardarPresupuesto} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
         <label className="text-sm">Editar presupuesto (COP)
-          <input className="campo mt-1" type="number" min="0" step="0.01"
+          <input className="campo mt-1" type="number" min="0" step="1"
             value={presupuestoTexto} onChange={evento => setPresupuestoTexto(evento.target.value)}
             placeholder="Dejar vacío si está pendiente" />
         </label>
@@ -108,7 +125,7 @@ export default function FinanzasOrden({
       </form>
 
       <form onSubmit={registrarAbono} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-        <label className="text-sm">Registrar nuevo abono (COP, pesos enteros)
+        <label className="text-sm">Registrar abono parcial (COP, pesos enteros)
           <input className="campo mt-1" type="number" min="1" step="1" required
             value={abonoTexto} onChange={evento => setAbonoTexto(evento.target.value)}
             placeholder="Ej.: 50000" />
@@ -117,6 +134,25 @@ export default function FinanzasOrden({
           {ocupado ? 'Guardando…' : 'Registrar abono'}
         </button>
       </form>
+
+      <label className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
+        <input type="checkbox" className="mt-1 accent-emerald-400"
+          checked={pagadoCompleto}
+          disabled={ocupado || presupuesto === null || pagadoCompleto}
+          onChange={evento => {
+            if (evento.target.checked) void marcarPagoCompleto()
+          }} />
+        <span>
+          <strong>Marcar como pago completo</strong>
+          <span className="mt-1 block text-stone-400">
+            {presupuesto === null
+              ? 'Define el presupuesto para habilitar esta opción.'
+              : pagadoCompleto
+                ? 'El total abonado ya cubre el presupuesto.'
+                : `Al confirmar, se registrará el saldo restante de ${formatearCOP(Math.max(0, saldo ?? 0))} como pago completo.`}
+          </span>
+        </span>
+      </label>
 
       {aviso && <p role="status" className="text-sm text-amber-300">{aviso}</p>}
 
@@ -129,7 +165,7 @@ export default function FinanzasOrden({
             : <ol className="mt-2 grid gap-2">
               {abonos.map(abono =>
                 <li key={abono.id} className="flex flex-wrap justify-between gap-2 border-l-2 border-emerald-500/50 pl-3 text-sm">
-                  <span>{formatoCOP.format(abono.monto)} · {abono.usuarioNombre}</span>
+                  <span>{abono.tipo === 'pago_completo' ? 'Pago completo' : 'Abono'} · {formatearCOP(abono.monto)} · {abono.usuarioNombre}</span>
                   <time className="text-stone-400">{fechaHoraTexto(abono.creadoEn)}</time>
                 </li>)}
             </ol>}

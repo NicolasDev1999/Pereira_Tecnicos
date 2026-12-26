@@ -14,6 +14,8 @@ import Herramientas from './Herramientas'
 import { AudioSpectrumProvider, EspectroFondo } from './AudioSpectrum'
 import ConsultaPublica from './ConsultaPublica'
 import AlertasAdmin from './AlertasAdmin'
+import ArchivoOrdenes from './ArchivoOrdenes'
+import DashboardAdmin from './DashboardAdmin'
 import './index.css'
 
 function App() {
@@ -42,6 +44,8 @@ function App() {
         <NavLink to="/" className="enlace">Inicio</NavLink>
         {recepcion && <NavLink to="/clientes" className="enlace">Clientes</NavLink>}
         {recepcion && <NavLink to="/ordenes" className="enlace">Órdenes</NavLink>}
+        {recepcion && <NavLink to="/archivo" className="enlace">Archivo</NavLink>}
+        {admin && <NavLink to="/dashboard" className="enlace">Estadísticas</NavLink>}
         {puedeVerEstacionTecnica && <NavLink to="/tecnico" className="enlace">{tecnico ? 'Mis órdenes' : 'Estación técnica'}</NavLink>}
         <NavLink to="/chat" className="enlace flex items-center justify-between gap-3">
           <span className="flex items-center gap-2">
@@ -78,6 +82,16 @@ function App() {
                   <h2 className="mt-2 text-xl font-semibold">Órdenes de reparación</h2>
                   <p className="mt-1 text-sm text-stone-400">Recibe equipos, sigue sus estados y gestiona repuestos.</p>
                 </NavLink>
+                <NavLink to="/archivo" className="panel block hover:border-orange-400">
+                  <p className="eyebrow">Historial</p>
+                  <h2 className="mt-2 text-xl font-semibold">Archivo de órdenes</h2>
+                  <p className="mt-1 text-sm text-stone-400">Consulta las órdenes entregadas por día, semana o mes.</p>
+                </NavLink>
+                {admin && <NavLink to="/dashboard" className="panel block hover:border-orange-400">
+                  <p className="eyebrow">Administración</p>
+                  <h2 className="mt-2 text-xl font-semibold">Estadísticas</h2>
+                  <p className="mt-1 text-sm text-stone-400">Revisa el volumen de órdenes, clientes y pagos.</p>
+                </NavLink>}
               </div>}
               {tecnico && <NavLink to="/tecnico" className="panel block hover:border-orange-400">
                 <p className="eyebrow">Mi estación</p>
@@ -103,6 +117,8 @@ function App() {
           } />
           <Route path="/clientes" element={recepcion ? <Clientes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes" element={recepcion ? <Ordenes /> : <Navigate to="/" replace />} />
+          <Route path="/archivo" element={recepcion ? <ArchivoOrdenes /> : <Navigate to="/" replace />} />
+          <Route path="/dashboard" element={admin ? <DashboardAdmin /> : <Navigate to="/" replace />} />
           <Route path="/ordenes/:id/comprobante" element={recepcion ? <Comprobante /> : <Navigate to="/" replace />} />
           <Route path="/tecnico" element={puedeVerEstacionTecnica ? <Tecnico /> : <Navigate to="/" replace />} />
           <Route path="/chat" element={<ChatGeneral />} />

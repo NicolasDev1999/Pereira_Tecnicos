@@ -19,11 +19,18 @@
 - Los roles `admin` y `recepcion` pueden registrar y consultar clientes y crear órdenes de reparación.
 - No se solicita documento de identidad: cada cliente recibe automáticamente un código `CLI-...` basado en su ID de Firestore.
 - El teléfono se usa para evitar clientes duplicados; cada orden recibe un consecutivo anual `REP-AAAA-00001`.
-- El comprobante se puede imprimir o descargar como PDF con el nombre del equipo, y compartir por WhatsApp.
+- Una orden puede incluir varios equipos con sus fallas; comparten técnico, seguimiento y presupuesto/pagos. El formato visible del teléfono agrupa los dígitos y los valores se muestran en COP.
+- Para registrar una entrega, la orden debe tener presupuesto y el total abonado debe cubrirlo. El comprobante se actualiza al recibir el pago; compartirlo por WhatsApp sigue siendo manual.
+- En finanzas, el check **Marcar como pago completo** registra automáticamente el saldo restante como un pago completo y lo deja identificado en el historial.
+- El directorio conserva todos los clientes, permite buscarlos y muestra 20 por página.
+- Las órdenes entregadas se apartan del tablero activo y aparecen en **Archivo**, agrupadas por fecha y consultables por día, semana o mes. Las órdenes reabiertas por garantía vuelven al tablero activo.
+- El dashboard de **Estadísticas** está disponible solo para admin y abre en la semana actual; permite revisar órdenes por estado, entradas y entregas del periodo, clientes y abonos acumulados.
+- El comprobante compacto tipo tarjeta se puede imprimir o descargar como PDF; incluye los datos esenciales, sello de agua TP y QR de seguimiento, y se puede compartir por WhatsApp.
 - Las órdenes entregadas se pueden reabrir por garantía; conservan el número, el ID de cinta y el código de seguimiento, y el cambio queda en el historial.
 - Al completar el pago, WhatsApp se abre con el total cancelado y el mismo ID de orden. El comprobante muestra el pago y un QR para consultar el estado.
 - Cada recibo incluye un código privado y un enlace `/consulta?codigo=...` para revisar el estado sin crear una cuenta. Publica las reglas actuales de `firestore.rules` en Firebase antes de probar esta consulta.
 - Para crear la primera orden, crea primero un cliente.
+- El administrador puede eliminar clientes sin órdenes asociadas, órdenes (incluyendo historial, pagos, custodia, alertas, seguimiento y notas técnicas) y perfiles de usuario, con confirmación. Al borrar un usuario, sus órdenes quedan sin técnico; su cuenta de Firebase Authentication no se elimina desde la aplicación web.
 
 ## Técnicos
 - Admin crea cuentas con rol `tecnico` en **Usuarios**. En **Órdenes**, admin y recepción asignan las órdenes a técnicos activos.
@@ -44,7 +51,8 @@ Etapa 1 usa archivos planos en `src/`; desde la Etapa 2 se separa en `modules/{c
 - `customers/{id}`: nombre, teléfono, teléfono normalizado, correo, dirección (el ID del documento es automático)
 - `customerKeys/{telefono}`: evita clientes duplicados
 - `counters/{año}`: consecutivo REP-2026-00001, con transacción
-- `repairOrders/{id}`: número, clienteId, copia de nombre, correo y teléfono, equipo, falla, técnicoId, estado, prioridad, fechas, presupuesto, searchTokens
+- `repairOrders/{id}`: número, clienteId, copia de nombre, correo y teléfono, `equipos` (lista de equipo y falla), resumen de equipo/falla, técnicoId, estado, prioridad, fechas, presupuesto total, pagos y searchTokens
+  - `entregadoEn`: fecha de entrega, usada para organizar el archivo y las estadísticas
   - `history/{id}`: estado anterior y nuevo, usuario, fecha, comentario (registro inmutable de recepción y cambios de estado)
 - `users/{uid}/technicianEntries/{orderId}`: archivo personal y nota privada del técnico asignado
 - `publicOrderStatus/{codigo}`: equipo y estado mínimos para la consulta pública por código privado (lectura individual, sin listados)

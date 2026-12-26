@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { FirebaseError } from 'firebase/app'
 import {
   collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where,
 } from 'firebase/firestore'
@@ -7,8 +8,11 @@ import { jsPDF } from 'jspdf'
 import QRCode from 'qrcode'
 import { db } from './firebase'
 import { useSesion } from './auth'
-import { codigoCortoOrden, nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
+import {
+  codigoCortoOrden, formatearCOP, formatearTelefono, nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp,
+} from './formatos'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
+import { eliminarOrden as eliminarOrdenCompleta } from './eliminaciones'
 
 interface Cliente {
   id: string
@@ -33,17 +37,24 @@ interface Orden {
   clienteTelefono: string
   equipo: string
   falla: string
+  equipos?: EquipoOrden[]
   tecnicoId: string | null
   tecnicoNombre: string | null
   equipoRecibidoPorId?: string | null
   equipoRecibidoPorNombre?: string | null
   equipoRecibidoEn?: Timestamp | null
+  entregadoEn?: Timestamp | null
   estado: EstadoOrden
   prioridad: string
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
   totalAbonado?: number
   creadoEn: Timestamp | Date
+}
+
+interface EquipoOrden {
+  equipo: string
+  falla: string
 }
 
 interface Abono {
@@ -61,8 +72,7 @@ interface Tecnico {
 
 const formularioInicial = {
   clienteId: '',
-  equipo: '',
-  falla: '',
+  equipos: [{ equipo: '', falla: '' }],
   prioridad: 'normal',
   fechaEstimada: '',
   presupuesto: '',
@@ -79,12 +89,9 @@ function saldoFinanciero(presupuesto: number | null, totalAbonado: number) {
   const saldo = presupuesto - totalAbonado
   return {
     etiqueta: saldo < 0 ? 'Excedente abonado' : 'Saldo pendiente',
-    valor: new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
-      .format(Math.abs(saldo)),
+    valor: formatearCOP(Math.abs(saldo)),
   }
 }
-
-const formatoCOP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
 
 function tokensDe(texto: string) {
   return [...new Set(texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -93,6 +100,10 @@ function tokensDe(texto: string) {
 
 function normalizar(texto: string) {
   return texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+}
+
+function equiposDeOrden(orden: Orden): EquipoOrden[] {
+  return orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }]
 }
 
 export default function Ordenes() {
@@ -109,7 +120,14 @@ export default function Ordenes() {
   const [ocupado, setOcupado] = useState(false)
   const [ordenOcupada, setOrdenOcupada] = useState('')
   const [busqueda, setBusqueda] = useState('')
-  const [filtroEstado, setFiltroEstado] = useState<'todas' | 'esperando_repuesto' | 'no_reparable' | 'listo' | 'entregado'>('todas')
+  const [filtroEstado, setFiltroEstado] = useState<'todas' | 'esperando_repuesto' | 'no_reparable' | 'listo'>('todas')
+
+  function actualizarEquipo(indice: number, campo: keyof EquipoOrden, valor: string) {
+    setFormulario(actual => ({
+      ...actual,
+      equipos: actual.equipos.map((equipo, i) => i === indice ? { ...equipo, [campo]: valor } : equipo),
+    }))
+  }
 
   useEffect(() => onSnapshot(collection(db, 'customers'),
     snapshot => setClientes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Cliente))),
@@ -147,9 +165,19 @@ export default function Ordenes() {
       setAviso('La sesión no está disponible. Vuelve a iniciar sesión.')
       return
     }
+    const equipos = formulario.equipos.map(({ equipo, falla }) => ({
+      equipo: equipo.trim(),
+      falla: falla.trim(),
+    }))
+    if (equipos.length === 0 || equipos.some(equipo => equipo.equipo.length < 2 || equipo.falla.length < 2)) {
+      setAviso('Cada equipo debe tener un nombre y una falla reportada.')
+      return
+    }
+    const equipoResumen = equipos.map(equipo => equipo.equipo).join(' · ')
+    const fallaResumen = equipos.map((equipo, indice) => `${indice + 1}. ${equipo.equipo}: ${equipo.falla}`).join(' | ')
     const presupuesto = formulario.presupuesto.trim() ? Number(formulario.presupuesto) : null
-    if (presupuesto !== null && (!Number.isFinite(presupuesto) || presupuesto < 0)) {
-      setAviso('El presupuesto debe ser un valor igual o mayor que cero.')
+    if (presupuesto !== null && (!Number.isSafeInteger(presupuesto) || presupuesto < 0)) {
+      setAviso('El presupuesto debe ser un valor entero de pesos, igual o mayor que cero.')
       return
     }
 
@@ -182,8 +210,9 @@ export default function Ordenes() {
           clienteNombre: cliente.nombre,
           clienteCorreo: cliente.correo ?? '',
           clienteTelefono: cliente.telefono,
-          equipo: formulario.equipo.trim(),
-          falla: formulario.falla.trim(),
+          equipos,
+          equipo: equipoResumen,
+          falla: fallaResumen,
           tecnicoId: null,
           tecnicoNombre: null,
           estado: 'recibido',
@@ -192,7 +221,7 @@ export default function Ordenes() {
           presupuesto,
           totalAbonado: 0,
           ultimoAbonoId: null,
-          searchTokens: tokensDe(`${numero} ${cliente.nombre} ${cliente.telefono} ${formulario.equipo} ${formulario.falla}`),
+          searchTokens: tokensDe(`${numero} ${cliente.nombre} ${cliente.telefono} ${fallaResumen}`),
           creadoEn: ahora,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
@@ -208,7 +237,7 @@ export default function Ordenes() {
         transaction.set(estadoPublicoRef, {
           orderId: ordenRef.id,
           numero,
-          equipo: formulario.equipo.trim(),
+          equipo: equipoResumen,
           estado: 'recibido',
           fechaEstimada,
           actualizadoEn: ahora,
@@ -274,11 +303,21 @@ export default function Ordenes() {
           throw new Error('La orden debe estar lista o marcada como no reparable para registrar su devolución.')
         }
         const actual = snapshot.data()
+        const presupuestoActual = typeof actual.presupuesto === 'number' ? actual.presupuesto : null
+        const totalAbonado = typeof actual.totalAbonado === 'number' ? actual.totalAbonado : 0
+        if (presupuestoActual === null || !Number.isFinite(presupuestoActual)) {
+          throw new Error('Antes de entregar, registra el presupuesto total de la orden.')
+        }
+        if (!Number.isFinite(totalAbonado) || totalAbonado < presupuestoActual) {
+          const faltante = Math.max(0, presupuestoActual - totalAbonado)
+          throw new Error(`No se puede entregar: falta pagar ${formatearCOP(faltante)}.`)
+        }
         const estadoAnterior = actual.estado as EstadoOrden
         const ahora = serverTimestamp()
         const codigoSeguimiento = actual.codigoSeguimiento as string | undefined
         transaction.update(ordenRef, {
           estado: 'entregado',
+          entregadoEn: ahora,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
         })
@@ -319,9 +358,19 @@ export default function Ordenes() {
       setAviso(`La orden ${orden.numero} quedó marcada como entregada.`)
     } catch (error) {
       console.error('No se pudo registrar la entrega.', error)
-      setAviso(error instanceof Error && error.message.startsWith('La orden debe')
-        ? error.message
-        : 'No se pudo registrar la entrega. Verifica las reglas de Firestore y tu conexión.')
+      if (error instanceof Error && (
+        error.message.startsWith('La orden debe')
+        || error.message.startsWith('Antes de entregar')
+        || error.message.startsWith('No se puede entregar')
+      )) {
+        setAviso(error.message)
+      } else if (error instanceof FirebaseError && error.code === 'permission-denied') {
+        setAviso('Firestore rechazó la entrega. Verifica que el técnico haya marcado la orden como lista, que el pago cubra el presupuesto y que hayas publicado las reglas actuales.')
+      } else if (error instanceof FirebaseError) {
+        setAviso(`No se pudo completar la entrega (Firebase: ${error.code}). Comprueba la conexión e inténtalo de nuevo.`)
+      } else {
+        setAviso('No se pudo registrar la entrega. Verifica las reglas de Firestore y tu conexión.')
+      }
     } finally {
       setOrdenOcupada('')
     }
@@ -346,6 +395,7 @@ export default function Ordenes() {
         const ahora = serverTimestamp()
         transaction.update(ordenRef, {
           estado: 'diagnostico',
+          entregadoEn: null,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
         })
@@ -379,7 +429,25 @@ export default function Ordenes() {
     }
   }
 
-  const ordenesFiltradas = useMemo(() => (ordenes ?? []).filter(orden => {
+  async function borrarOrden(orden: Orden) {
+    if (!window.confirm(
+      `¿Estás seguro de eliminar la orden ${orden.numero}? Se borrarán también su historial, pagos, custodia, alertas, seguimiento público y notas técnicas. Esta acción no se puede deshacer.`,
+    )) return
+    setOrdenOcupada(orden.id)
+    setAviso('')
+    try {
+      await eliminarOrdenCompleta(orden)
+      setAviso(`La orden ${orden.numero} y sus datos asociados fueron eliminados.`)
+    } catch (error) {
+      console.error(`No se pudo eliminar la orden ${orden.id}.`, error)
+      setAviso(error instanceof Error ? error.message : 'No se pudo eliminar la orden. Revisa los permisos de Firestore y vuelve a intentar.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  const ordenesActivas = useMemo(() => (ordenes ?? []).filter(orden => orden.estado !== 'entregado'), [ordenes])
+  const ordenesFiltradas = useMemo(() => ordenesActivas.filter(orden => {
     const texto = normalizar(busqueda)
     const coincideBusqueda = !texto || [
       orden.numero,
@@ -391,7 +459,7 @@ export default function Ordenes() {
       orden.tecnicoNombre ?? '',
     ].some(valor => normalizar(valor).includes(texto))
     return coincideBusqueda && (filtroEstado === 'todas' || orden.estado === filtroEstado)
-  }), [ordenes, busqueda, filtroEstado])
+  }), [ordenesActivas, busqueda, filtroEstado])
 
   const clienteSeleccionado = (clientes ?? []).find(cliente => cliente.id === formulario.clienteId)
   const clientesCoincidentes = useMemo(() => {
@@ -411,8 +479,8 @@ export default function Ordenes() {
     <section className="grid gap-5">
       <div>
         <p className="eyebrow">Control del taller</p>
-        <h1 className="mt-2 text-3xl font-bold">Órdenes de reparación</h1>
-        <p className="mt-1 text-sm text-stone-400">Un tablero vivo para seguir cada equipo desde la recepción hasta su devolución.</p>
+        <h1 className="mt-2 text-3xl font-bold">Órdenes activas</h1>
+        <p className="mt-1 text-sm text-stone-400">Las órdenes entregadas están organizadas por día, semana o mes en el archivo.</p>
       </div>
 
       <form onSubmit={crearOrden} className="panel grid gap-3 md:grid-cols-2">
@@ -423,7 +491,7 @@ export default function Ordenes() {
               <div>
                 <p className="font-medium">{clienteSeleccionado.nombre}</p>
                 <p className="text-sm text-slate-400">
-                  CLI-{clienteSeleccionado.id.toUpperCase()} · {clienteSeleccionado.telefono}
+                  CLI-{clienteSeleccionado.id.toUpperCase()} · {formatearTelefono(clienteSeleccionado.telefono)}
                 </p>
               </div>
               <button type="button" className="boton-secundario"
@@ -486,7 +554,7 @@ export default function Ordenes() {
                       }}>
                       <span className="block font-medium">{cliente.nombre}</span>
                       <span className="block text-sm text-slate-400">
-                        CLI-{cliente.id.toUpperCase()} · {cliente.telefono}{cliente.correo ? ` · ${cliente.correo}` : ''}
+                        CLI-{cliente.id.toUpperCase()} · {formatearTelefono(cliente.telefono)}{cliente.correo ? ` · ${cliente.correo}` : ''}
                       </span>
                     </button>
                   )) : (
@@ -501,10 +569,41 @@ export default function Ordenes() {
           )}
           {clientes?.length === 0 && <span className="mt-1 block text-sm text-amber-300">Primero registra un cliente.</span>}
         </div>
-        <label>Equipo
-          <input className="campo" required minLength={2} value={formulario.equipo}
-            onChange={e => setFormulario({ ...formulario, equipo: e.target.value })} placeholder="Ej.: amplificador" />
-        </label>
+        <div className="md:col-span-2 grid gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">Equipos de esta orden</h2>
+            <button type="button" className="boton-secundario"
+              onClick={() => setFormulario(actual => ({
+                ...actual,
+                equipos: [...actual.equipos, { equipo: '', falla: '' }],
+              }))}>
+              Agregar equipo
+            </button>
+          </div>
+          {formulario.equipos.map((equipo, indice) => (
+            <fieldset key={indice} className="grid gap-3 rounded-xl border border-slate-700 p-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 sm:col-span-2">
+                <legend className="font-medium">Equipo {indice + 1}</legend>
+                {formulario.equipos.length > 1 && <button type="button" className="text-sm text-red-300 underline"
+                  aria-label={`Quitar equipo ${indice + 1}`}
+                  onClick={() => setFormulario(actual => ({
+                    ...actual,
+                    equipos: actual.equipos.filter((_, i) => i !== indice),
+                  }))}>
+                  Quitar
+                </button>}
+              </div>
+              <label>Nombre del equipo
+                <input className="campo" required minLength={2} value={equipo.equipo}
+                  onChange={e => actualizarEquipo(indice, 'equipo', e.target.value)} placeholder="Ej.: amplificador" />
+              </label>
+              <label className="sm:col-span-2">Falla reportada
+                <textarea className="campo min-h-20" required minLength={2} value={equipo.falla}
+                  onChange={e => actualizarEquipo(indice, 'falla', e.target.value)} />
+              </label>
+            </fieldset>
+          ))}
+        </div>
         <label>Prioridad
           <select className="campo" value={formulario.prioridad}
             onChange={e => setFormulario({ ...formulario, prioridad: e.target.value })}>
@@ -512,16 +611,12 @@ export default function Ordenes() {
             <option value="alta">Alta</option>
           </select>
         </label>
-        <label className="md:col-span-2">Falla reportada
-          <textarea className="campo min-h-24" required minLength={2} value={formulario.falla}
-            onChange={e => setFormulario({ ...formulario, falla: e.target.value })} />
-        </label>
         <label>Fecha estimada (opcional)
           <input className="campo" type="date" value={formulario.fechaEstimada}
             onChange={e => setFormulario({ ...formulario, fechaEstimada: e.target.value })} />
         </label>
         <label>Presupuesto estimado (opcional)
-          <input className="campo" type="number" min="0" step="0.01" value={formulario.presupuesto}
+          <input className="campo" type="number" min="0" step="1" value={formulario.presupuesto}
             onChange={e => setFormulario({ ...formulario, presupuesto: e.target.value })} />
         </label>
         <div className="md:col-span-2">
@@ -557,7 +652,6 @@ export default function Ordenes() {
               ['esperando_repuesto', 'Repuesto'],
               ['no_reparable', 'No reparables'],
               ['listo', 'Listas'],
-              ['entregado', 'Entregadas'],
             ] as const).map(([estado, texto]) => (
               <button key={estado} type="button" className="boton--filtro"
                 aria-pressed={filtroEstado === estado} onClick={() => setFiltroEstado(estado)}>
@@ -566,8 +660,8 @@ export default function Ordenes() {
             ))}
           </div>
         </div>
-        {ordenes === null ? <p className="text-stone-400">Cargando órdenes…</p> : ordenes.length === 0
-          ? <p className="text-stone-400">Aún no hay órdenes de reparación.</p>
+        {ordenes === null ? <p className="text-stone-400">Cargando órdenes…</p> : ordenesActivas.length === 0
+          ? <p className="text-stone-400">No hay órdenes activas. Consulta el archivo para ver las entregadas.</p>
           : ordenesFiltradas.length === 0
             ? <p className="text-stone-400">No hay órdenes que coincidan con la búsqueda o el filtro.</p>
             : <div className="table-shell">
@@ -612,6 +706,13 @@ export default function Ordenes() {
                             {ordenOcupada === orden.id ? 'Reabriendo…' : 'Reabrir por garantía'}
                           </button>
                         )}
+                        {perfil?.rol === 'admin' && (
+                          <button className="text-left text-sm text-red-300 underline"
+                            disabled={ordenOcupada === orden.id}
+                            onClick={() => void borrarOrden(orden)}>
+                            {ordenOcupada === orden.id ? 'Procesando…' : 'Eliminar orden'}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>)}
@@ -623,102 +724,159 @@ export default function Ordenes() {
   )
 }
 
-async function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
-  const pdf = new jsPDF({ format: 'a5', unit: 'mm' })
+async function construirPdf(orden: Orden, urlSeguimiento: string) {
+  const equipos = equiposDeOrden(orden)
+  const medidor = new jsPDF({ format: [105, 155], unit: 'mm' })
+  const detallesEquipos = equipos.map((equipo, indice) => {
+    medidor.setFont('helvetica', 'bold')
+    medidor.setFontSize(7)
+    const nombre = medidor.splitTextToSize(`${indice + 1}. ${equipo.equipo}`, 89)
+    medidor.setFont('helvetica', 'normal')
+    medidor.setFontSize(6)
+    const falla = medidor.splitTextToSize(equipo.falla, 86)
+    return { nombre, falla }
+  })
+  const altoDetalles = detallesEquipos.reduce(
+    (alto, detalle) => alto + detalle.nombre.length * 3.2 + detalle.falla.length * 2.7 + 2,
+    0,
+  )
+  const yPago = Math.max(102, 90 + altoDetalles + 2)
+  const altoPagina = Math.max(155, yPago + 43)
+  const pdf = new jsPDF({ format: [105, altoPagina], unit: 'mm' })
   const ancho = pdf.internal.pageSize.getWidth()
-  const margen = 14
+  const alto = pdf.internal.pageSize.getHeight()
+  const margen = 8
   const anchoTexto = ancho - margen * 2
-  let y = 62
+  const totalAbonado = orden.totalAbonado ?? 0
+  const presupuesto = orden.presupuesto === null ? 'Pendiente' : formatearCOP(orden.presupuesto)
+  const estadoPago = orden.presupuesto === null
+    ? 'Presupuesto pendiente'
+    : totalAbonado >= orden.presupuesto ? 'PAGADO POR COMPLETO' : 'Pago parcial'
 
-  pdf.setFillColor(20, 20, 20)
-  pdf.rect(0, 0, ancho, 52, 'F')
+  pdf.setFillColor(250, 248, 244)
+  pdf.rect(0, 0, ancho, alto, 'F')
+  pdf.setFillColor(22, 32, 48)
+  pdf.rect(0, 0, ancho, 28, 'F')
   pdf.setFillColor(249, 115, 22)
   pdf.rect(0, 0, ancho, 3, 'F')
+  pdf.setFillColor(20, 184, 166)
+  pdf.rect(ancho - 4, 3, 4, 25, 'F')
+
+  pdf.setFillColor(249, 115, 22)
+  pdf.roundedRect(8, 7, 15, 15, 3, 3, 'F')
+  pdf.setTextColor(28, 31, 37)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(10)
+  pdf.text('TP', 15.5, 16.5, { align: 'center' })
+  pdf.setTextColor(255, 255, 255)
+  pdf.setFontSize(12)
+  pdf.text('Técnicos Pereira', 28, 13)
+  pdf.setFont('helvetica', 'normal')
+  pdf.setFontSize(7)
+  pdf.setTextColor(205, 215, 225)
+  pdf.text('RECIBO DE SERVICIO TÉCNICO', 28, 19)
+
+  pdf.setTextColor(255, 234, 215)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(43)
+  pdf.text('TP', ancho - 12, 91, { align: 'right', angle: -12 })
+
+  pdf.setFillColor(255, 229, 204)
+  pdf.roundedRect(margen, 32, anchoTexto, 19, 3, 3, 'F')
+  pdf.setTextColor(38, 42, 48)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(12)
+  pdf.text(orden.numero, margen + 4, 40)
+  pdf.setFont('helvetica', 'normal')
+  pdf.setFontSize(7)
+  pdf.text(`ID DE CINTA  ${codigoCortoOrden(orden.numero)}`, margen + 4, 46)
+  pdf.setFillColor(22, 32, 48)
+  pdf.roundedRect(ancho - 38, 36, 27, 10, 4, 4, 'F')
   pdf.setTextColor(255, 255, 255)
   pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(20)
-  pdf.text('Técnicos Pereira', ancho / 2, 17, { align: 'center' })
-  pdf.setFont('helvetica', 'normal')
-  pdf.setFontSize(9)
-  pdf.text('COMPROBANTE DE RECEPCIÓN Y PAGOS', ancho / 2, 23, { align: 'center' })
-  pdf.setFillColor(249, 115, 22)
-  pdf.roundedRect(margen, 29, anchoTexto, 12, 2, 2, 'F')
-  pdf.setTextColor(20, 20, 20)
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(15)
-  pdf.text(orden.numero, ancho / 2, 37, { align: 'center' })
-  pdf.setTextColor(80, 80, 80)
-  pdf.setFontSize(8)
-  pdf.text(`ID PARA LA CINTA: ${codigoCortoOrden(orden.numero)}`, ancho / 2, 47, { align: 'center' })
-  pdf.setTextColor(25, 25, 25)
-  pdf.setDrawColor(220)
-  pdf.line(margen, y, ancho - margen, y)
-  y += 6
+  pdf.setFontSize(6)
+  pdf.text(ETIQUETAS_ESTADO[orden.estado].toLocaleUpperCase(), ancho - 24.5, 42, { align: 'center' })
 
-  const agregarLinea = (titulo: string, valor: string) => {
-    const lineas = pdf.splitTextToSize(`${titulo}: ${valor}`, anchoTexto)
-    const alto = lineas.length * 5 + 1
-    if (y + alto > 190) {
-      pdf.addPage()
-      y = 18
-    }
+  const agregarCampo = (
+    titulo: string, valor: string, x: number, y: number, anchoCampo: number, maxLineas = 1, tamanoFuente = 8,
+  ) => {
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(6)
+    pdf.setTextColor(104, 112, 122)
+    pdf.text(titulo.toLocaleUpperCase(), x, y)
     pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(10)
-    pdf.setTextColor(25, 25, 25)
-    pdf.text(lineas, margen, y)
-    y += alto
+    pdf.setFontSize(tamanoFuente)
+    pdf.setTextColor(32, 38, 46)
+    const todasLasLineas = pdf.splitTextToSize(valor || '—', anchoCampo)
+    const lineas = todasLasLineas.slice(0, maxLineas)
+    if (todasLasLineas.length > maxLineas && lineas.length) {
+      const ultima = lineas.length - 1
+      lineas[ultima] = `${lineas[ultima].slice(0, Math.max(1, lineas[ultima].length - 3))}...`
+    }
+    pdf.text(lineas, x, y + 4)
   }
 
-  agregarLinea('Fecha', fechaTexto(orden.creadoEn))
-  agregarLinea('Cliente', orden.clienteNombre)
-  agregarLinea('ID cliente', `CLI-${orden.clienteId.toUpperCase()}`)
-  agregarLinea('Teléfono', orden.clienteTelefono)
-  if (orden.clienteCorreo) agregarLinea('Correo', orden.clienteCorreo)
-  agregarLinea('Equipo', orden.equipo)
-  agregarLinea('Falla reportada', orden.falla)
-  agregarLinea('Estado', orden.estado)
-  agregarLinea('Presupuesto estimado', orden.presupuesto === null
-    ? 'Pendiente'
-    : formatoCOP.format(orden.presupuesto))
-  const totalAbonado = orden.totalAbonado ?? 0
-  const pagadoCompleto = orden.presupuesto !== null && totalAbonado >= orden.presupuesto
-  agregarLinea('Estado del pago',
-    pagadoCompleto ? 'PAGADO POR COMPLETO' : orden.presupuesto === null ? 'Presupuesto pendiente' : 'Pago parcial')
-  agregarLinea('Valor cancelado', formatoCOP.format(totalAbonado))
-  const saldo = saldoFinanciero(orden.presupuesto, orden.totalAbonado ?? 0)
-  agregarLinea(saldo.etiqueta, saldo.valor)
-  if (abonos.length === 0) {
-    agregarLinea('Abonos registrados', 'Ninguno')
-  } else {
-    abonos.forEach(abono => agregarLinea(
-      `Abono · ${fechaHoraTexto(abono.creadoEn)}`,
-      `${formatoCOP.format(abono.monto)} · ${abono.usuarioNombre}`,
-    ))
-  }
-  if (orden.codigoSeguimiento) {
-    agregarLinea('Código privado de seguimiento', orden.codigoSeguimiento)
-  }
+  pdf.setDrawColor(225, 219, 211)
+  pdf.line(margen, 55, ancho - margen, 55)
+  agregarCampo('Cliente', orden.clienteNombre, margen, 60, 53, 2)
+  agregarCampo('Recibido', fechaTexto(orden.creadoEn), ancho - 41, 60, 33)
+  agregarCampo('Teléfono', formatearTelefono(orden.clienteTelefono), margen, 74, anchoTexto)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(6)
+  pdf.setTextColor(104, 112, 122)
+  pdf.text(equipos.length === 1 ? 'EQUIPO' : 'EQUIPOS', margen, 86)
+  let yEquipo = 90
+  detallesEquipos.forEach((detalle, indice) => {
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(7)
+    pdf.setTextColor(32, 38, 46)
+    pdf.text(pdf.splitTextToSize(`${indice + 1}. ${equipos[indice].equipo}`, anchoTexto), margen, yEquipo)
+    yEquipo += detalle.nombre.length * 3.2
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(6)
+    pdf.setTextColor(104, 112, 122)
+    pdf.text(detalle.falla, margen + 3, yEquipo)
+    yEquipo += detalle.falla.length * 2.7 + 2
+  })
+
+  pdf.setFillColor(255, 255, 255)
+  pdf.roundedRect(margen, yPago, 61, 25, 3, 3, 'F')
+  pdf.setDrawColor(234, 218, 198)
+  pdf.roundedRect(margen, yPago, 61, 25, 3, 3, 'S')
+  agregarCampo('Presupuesto', presupuesto, margen + 3, yPago + 6, 27, 1, 6)
+  agregarCampo('Abonado', formatearCOP(totalAbonado), margen + 32, yPago + 6, 26, 1, 6)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(6)
+  pdf.setTextColor(22, 139, 119)
+  pdf.text(estadoPago, margen + 3, yPago + 21)
+
   if (urlSeguimiento) {
     const qr = await QRCode.toDataURL(urlSeguimiento, {
-      errorCorrectionLevel: 'M', margin: 1, width: 240,
+      errorCorrectionLevel: 'M', margin: 1, width: 200,
       color: { dark: '#111111', light: '#ffffff' },
     })
-    if (y + 41 > 192) {
-      pdf.addPage()
-      y = 18
-    }
-    pdf.setDrawColor(249, 115, 22)
-    pdf.roundedRect(margen, y, anchoTexto, 40, 3, 3, 'S')
-    pdf.addImage(qr, 'PNG', margen + 3, y + 3, 34, 34)
+    pdf.setFillColor(255, 255, 255)
+    pdf.roundedRect(ancho - 37, yPago - 4, 29, 29, 3, 3, 'F')
+    pdf.setDrawColor(20, 184, 166)
+    pdf.roundedRect(ancho - 37, yPago - 4, 29, 29, 3, 3, 'S')
+    pdf.addImage(qr, 'PNG', ancho - 34, yPago - 1, 23, 23)
     pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(11)
-    pdf.setTextColor(25, 25, 25)
-    pdf.text('Consulta el estado', margen + 42, y + 11)
+    pdf.setFontSize(5.5)
+    pdf.setTextColor(22, 32, 48)
+    pdf.text('ESCANEA PARA VER ESTADO', ancho - 22.5, yPago + 29, { align: 'center' })
     pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(8)
-    pdf.text(pdf.splitTextToSize('Escanea el código QR con tu celular para revisar el avance de la reparación.', anchoTexto - 46),
-      margen + 42, y + 17)
+    pdf.setFontSize(4.5)
+    pdf.text(pdf.splitTextToSize(orden.codigoSeguimiento ?? '', 28), ancho - 22.5, yPago + 33, {
+      align: 'center', lineHeightFactor: 0.9,
+    })
+  } else {
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(6)
+    pdf.setTextColor(104, 112, 122)
+    pdf.text('Seguimiento no activado', ancho - 37, yPago + 8, { maxWidth: 29, align: 'center' })
   }
+  pdf.setDrawColor(225, 219, 211)
+  pdf.line(margen, alto - 3, ancho - margen, alto - 3)
   return pdf
 }
 
@@ -844,7 +1002,7 @@ export function Comprobante() {
   async function descargarPdf() {
     if (!orden) return
     try {
-      const pdf = await construirPdf(orden, urlSeguimiento(), abonos ?? [])
+      const pdf = await construirPdf(orden, urlSeguimiento())
       pdf.save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
     } catch (error) {
       console.error('No se pudo generar el PDF del comprobante.', error)
@@ -862,12 +1020,12 @@ export function Comprobante() {
     const totalAbonado = orden.totalAbonado ?? 0
     const pagadoCompleto = orden.presupuesto !== null && totalAbonado >= orden.presupuesto
     const textoPago = pagadoCompleto
-      ? `Pago cancelado por completo: ${formatoCOP.format(totalAbonado)}.`
-      : `Valor cancelado hasta ahora: ${formatoCOP.format(totalAbonado)}.`
-    const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tu equipo ${orden.equipo}. ${textoPago} Consulta el estado aquí: ${link}`
+      ? `Pago cancelado por completo: ${formatearCOP(totalAbonado)}.`
+      : `Valor cancelado hasta ahora: ${formatearCOP(totalAbonado)}.`
+    const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tus equipos ${orden.equipo}. ${textoPago} Consulta el estado aquí: ${link}`
     let pdf: jsPDF
     try {
-      pdf = await construirPdf(orden, link, abonos ?? [])
+      pdf = await construirPdf(orden, link)
     } catch (error) {
       console.error('No se pudo generar el PDF para WhatsApp.', error)
       setAviso('No se pudo preparar el comprobante para WhatsApp. Verifica e inténtalo de nuevo.')
@@ -942,19 +1100,28 @@ export function Comprobante() {
             <p><strong>Estado de reparación</strong><br /><span className={`badge mt-2 ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></p>
             <p><strong>Cliente</strong><br />{orden.clienteNombre}</p>
             <p><strong>ID de cliente</strong><br />CLI-{orden.clienteId.toUpperCase()}</p>
-            <p><strong>Teléfono</strong><br />{orden.clienteTelefono}</p>
+            <p><strong>Teléfono</strong><br />{formatearTelefono(orden.clienteTelefono)}</p>
             {orden.clienteCorreo && <p><strong>Correo</strong><br />{orden.clienteCorreo}</p>}
-            <p><strong>Equipo</strong><br />{orden.equipo}</p>
-            <p className="sm:col-span-2"><strong>Falla reportada</strong><br />{orden.falla}</p>
+            <section className="sm:col-span-2">
+              <p><strong>{equiposDeOrden(orden).length === 1 ? 'Equipo' : 'Equipos'}</strong></p>
+              <ul className="mt-1 grid gap-2">
+                {equiposDeOrden(orden).map((equipo, indice) => (
+                  <li key={`${indice}-${equipo.equipo}`} className="rounded-lg border border-white/10 bg-white/[.04] p-3">
+                    <p className="font-medium">{indice + 1}. {equipo.equipo}</p>
+                    <p className="mt-1 text-sm text-slate-300">{equipo.falla}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           </div>
           <section className="grid gap-3 rounded-xl border border-white/10 bg-white/[.04] p-4 sm:grid-cols-3">
             <div>
               <p className="eyebrow">Presupuesto</p>
-              <p className="mt-1 font-semibold">{orden.presupuesto === null ? 'Pendiente' : formatoCOP.format(orden.presupuesto)}</p>
+              <p className="mt-1 font-semibold">{orden.presupuesto === null ? 'Pendiente' : formatearCOP(orden.presupuesto)}</p>
             </div>
             <div>
               <p className="eyebrow">Valor cancelado</p>
-              <p className="mt-1 text-xl font-bold text-emerald-300">{formatoCOP.format(totalAbonado)}</p>
+              <p className="mt-1 text-xl font-bold text-emerald-300">{formatearCOP(totalAbonado)}</p>
             </div>
             <div>
               <p className="eyebrow">{pagadoCompleto ? 'Estado del pago' : saldo.etiqueta}</p>
@@ -987,7 +1154,7 @@ export function Comprobante() {
               : <ol className="grid gap-2 text-sm">
                 {abonos.map(abono =>
                   <li key={abono.id} className="flex flex-wrap justify-between gap-2">
-                    <span>{formatoCOP.format(abono.monto)} · {abono.usuarioNombre}</span>
+                    <span>{formatearCOP(abono.monto)} · {abono.usuarioNombre}</span>
                     <time className="text-slate-400">{fechaHoraTexto(abono.creadoEn)}</time>
                   </li>)}
               </ol>}

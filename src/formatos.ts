@@ -7,6 +7,26 @@ export function codigoCortoOrden(numero: string) {
   return partes ? `${partes[1].slice(-2)}-${partes[2]}` : numero
 }
 
+export function formatearTelefono(telefono: string) {
+  const digitos = telefono.replace(/\D/g, '')
+  if (digitos.length === 12 && digitos.startsWith('57')) {
+    return `+57 ${digitos.slice(2, 5)} ${digitos.slice(5, 8)} ${digitos.slice(8)}`
+  }
+  if (digitos.length === 10) {
+    return `+57 ${digitos.slice(0, 3)} ${digitos.slice(3, 6)} ${digitos.slice(6)}`
+  }
+  if (digitos.length === 7) {
+    return `${digitos.slice(0, 3)} ${digitos.slice(3)}`
+  }
+  return telefono
+}
+
+const numeroCOP = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 })
+
+export function formatearCOP(valor: number) {
+  return `$ ${numeroCOP.format(valor)} COP`
+}
+
 export function numeroWhatsApp(telefono: string) {
   const digitos = telefono.replace(/\D/g, '')
   return digitos.length === 10 ? `57${digitos}` : digitos
