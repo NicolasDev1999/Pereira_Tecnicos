@@ -1,0 +1,27 @@
+@import "tailwindcss";
+:root { color-scheme: dark; }
+body { background:#14171b; color:#e6edf3; font-family: system-ui, sans-serif; }
+.panel { @apply rounded-lg border border-slate-700 bg-slate-900/50 p-4; }
+.campo { @apply mt-1 block w-full rounded border border-slate-600 bg-slate-950 px-3 py-2; }
+.boton { @apply rounded bg-cyan-400 px-4 py-2 font-medium text-slate-950 disabled:opacity-50; }
+.enlace.active { @apply text-cyan-300; }
+
+@media print {
+  @page { size: A5; margin: 12mm; }
+  body { background: #fff !important; color: #000 !important; }
+  body * { visibility: hidden; }
+  #comprobante, #comprobante * { visibility: visible; }
+  #comprobante {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    max-width: none;
+    border: 0;
+    background: #fff !important;
+    color: #000 !important;
+    padding: 0;
+    box-shadow: none;
+  }
+  #comprobante .text-slate-400 { color: #475569 !important; }
+  .no-print { display: none !important; }
+}

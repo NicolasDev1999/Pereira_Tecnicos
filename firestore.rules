@@ -1,0 +1,266 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function tienePerfil() {
+      return request.auth != null
+        && exists(/databases/$(db)/documents/users/$(request.auth.uid));
+    }
+    function perfil() { return get(/databases/$(db)/documents/users/$(request.auth.uid)).data; }
+    function activo() { return tienePerfil() && perfil().activo == true; }
+    function esAdmin() { return activo() && perfil().rol == 'admin'; }
+    function esRecepcion() { return activo() && perfil().rol == 'recepcion'; }
+    function esTecnico() { return activo() && perfil().rol == 'tecnico'; }
+    function gestionaTaller() { return esAdmin() || esRecepcion(); }
+    function estadosOrden() {
+      return ['recibido','diagnostico','reparacion','esperando_repuesto','listo','entregado'];
+    }
+    function transicionTecnica(anterior, nuevo) {
+      return (anterior == 'recibido' && nuevo == 'diagnostico')
+        || (anterior == 'diagnostico' && nuevo in ['reparacion','esperando_repuesto','listo'])
+        || (anterior == 'reparacion' && nuevo in ['esperando_repuesto','listo'])
+        || (anterior == 'esperando_repuesto' && nuevo in ['reparacion','listo']);
+    }
+    function codigoSeguimientoValido(codigo) {
+      return codigo is string && codigo.matches('^[A-F0-9]{32}$');
+    }
+    function estadoPublicoSincronizado(d, orderId) {
+      return codigoSeguimientoValido(d.codigoSeguimiento)
+        && existsAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento))
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.orderId == orderId
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.numero == d.numero
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.equipo == d.equipo
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.estado == d.estado
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.fechaEstimada == d.fechaEstimada
+        && getAfter(/databases/$(db)/documents/publicOrderStatus/$(d.codigoSeguimiento)).data.actualizadoEn == d.actualizadoEn;
+    }
+    function statusPublicoValido(d, codigo) {
+      return d.keys().hasOnly(['orderId','numero','equipo','estado','fechaEstimada','actualizadoEn'])
+        && d.orderId is string
+        && d.numero is string
+        && d.equipo is string
+        && d.estado in estadosOrden()
+        && (d.fechaEstimada == null || d.fechaEstimada is timestamp)
+        && d.actualizadoEn == request.time
+        && existsAfter(/databases/$(db)/documents/repairOrders/$(d.orderId))
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.codigoSeguimiento == codigo
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.numero == d.numero
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.equipo == d.equipo
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.estado == d.estado
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.fechaEstimada == d.fechaEstimada
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.actualizadoEn == d.actualizadoEn;
+    }
+
+    function valido(d) {
+      return d.keys().hasOnly(['nombre','email','rol','activo','creadoEn','actualizadoEn'])
+        && d.nombre is string && d.nombre.size() > 1 && d.email is string
+        && d.rol in ['admin','recepcion','tecnico'] && d.activo is bool
+        && d.actualizadoEn == request.time;
+    }
+
+    function clienteValido(d) {
+      return d.keys().hasOnly(['nombre','telefono','telefonoClave','correo','direccion','creadoEn','actualizadoEn'])
+        && d.nombre is string && d.nombre.size() > 1
+        && d.telefono is string && d.telefono.size() >= 7
+        && d.telefonoClave is string && d.telefonoClave.matches('^[0-9]{7,15}$')
+        && d.correo is string && d.direccion is string
+        && d.creadoEn == request.time && d.actualizadoEn == request.time;
+    }
+
+    function ordenValida(d) {
+      return d.keys().hasOnly([
+          'numero','clienteId','clienteNombre','clienteCorreo','clienteTelefono','equipo','falla',
+          'tecnicoId','tecnicoNombre','estado','prioridad','fechaEstimada','presupuesto',
+          'searchTokens','creadoEn','actualizadoEn','ultimaHistoriaId','codigoSeguimiento'
+        ])
+        && d.numero is string
+        && d.clienteId is string
+        && exists(/databases/$(db)/documents/customers/$(d.clienteId))
+        && d.clienteNombre is string && d.clienteCorreo is string && d.clienteTelefono is string
+        && d.equipo is string && d.equipo.size() > 1
+        && d.falla is string && d.falla.size() > 1
+        && d.tecnicoId == null && d.tecnicoNombre == null
+        && d.estado == 'recibido'
+        && d.prioridad in ['normal','alta']
+        && (d.fechaEstimada == null || d.fechaEstimada is timestamp)
+        && (d.presupuesto == null || d.presupuesto is int || d.presupuesto is float)
+        && d.searchTokens is list
+        && d.ultimaHistoriaId is string
+        && codigoSeguimientoValido(d.codigoSeguimiento)
+        && d.creadoEn == request.time && d.actualizadoEn == request.time;
+    }
+
+    function historialValido(d) {
+      return d.keys().hasOnly(['estadoAnterior','estadoNuevo','usuarioId','usuarioNombre','comentario','creadoEn'])
+        && (d.estadoAnterior == null || d.estadoAnterior in estadosOrden())
+        && d.estadoNuevo in estadosOrden()
+        && d.usuarioId == request.auth.uid
+        && d.usuarioNombre == perfil().nombre
+        && d.comentario is string && d.comentario.size() <= 500
+        && d.creadoEn == request.time;
+    }
+
+    function asignacionValida() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tecnicoId','tecnicoNombre','actualizadoEn'])
+        && request.resource.data.actualizadoEn == request.time
+        && (
+          (request.resource.data.tecnicoId == null && request.resource.data.tecnicoNombre == null)
+          || (request.resource.data.tecnicoId is string
+            && request.resource.data.tecnicoNombre is string
+            && exists(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId))
+            && get(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId)).data.rol == 'tecnico'
+            && get(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId)).data.activo == true
+            && get(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId)).data.nombre == request.resource.data.tecnicoNombre)
+        );
+    }
+
+    match /users/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || esAdmin());
+      allow list: if esAdmin() || (esRecepcion() && resource.data.rol == 'tecnico');
+      allow create: if esAdmin() && valido(request.resource.data);
+      // Un admin no puede quitarse su propio acceso
+      allow update: if esAdmin() && request.auth.uid != uid && valido(request.resource.data);
+      allow delete: if false;
+
+      match /technicianEntries/{orderId} {
+        allow get, list: if request.auth != null && request.auth.uid == uid && esTecnico();
+        allow create, update: if request.auth != null
+          && request.auth.uid == uid
+          && esTecnico()
+          && exists(/databases/$(db)/documents/repairOrders/$(orderId))
+          && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == uid
+          && request.resource.data.keys().hasOnly(['archivado','nota','resumen','actualizadoEn'])
+          && request.resource.data.archivado is bool
+          && request.resource.data.nota is string
+          && request.resource.data.nota.size() <= 2000
+          && request.resource.data.resumen is map
+          && request.resource.data.resumen.keys().hasOnly([
+            'numero','clienteNombre','clienteCorreo','clienteTelefono','clienteId',
+            'equipo','falla','estado','prioridad','fechaEstimada','presupuesto','creadoEn'
+          ])
+          && request.resource.data.resumen.numero is string
+          && request.resource.data.resumen.clienteNombre is string
+          && request.resource.data.resumen.clienteCorreo is string
+          && request.resource.data.resumen.clienteTelefono is string
+          && request.resource.data.resumen.clienteId is string
+          && request.resource.data.resumen.equipo is string
+          && request.resource.data.resumen.falla is string
+          && request.resource.data.resumen.estado in estadosOrden()
+          && request.resource.data.resumen.prioridad in ['normal','alta']
+          && (request.resource.data.resumen.fechaEstimada == null || request.resource.data.resumen.fechaEstimada is timestamp)
+          && (request.resource.data.resumen.presupuesto == null
+            || request.resource.data.resumen.presupuesto is int
+            || request.resource.data.resumen.presupuesto is float)
+          && request.resource.data.resumen.creadoEn is timestamp
+          && request.resource.data.actualizadoEn == request.time
+          && (!request.resource.data.archivado
+            || get(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == 'entregado');
+        allow delete: if false;
+      }
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if gestionaTaller();
+      allow create: if gestionaTaller() && clienteValido(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /customerKeys/{telefono} {
+      allow get, list: if gestionaTaller();
+      allow create: if gestionaTaller()
+        && request.resource.data.keys().hasOnly(['customerId'])
+        && request.resource.data.customerId is string
+        && existsAfter(/databases/$(db)/documents/customers/$(request.resource.data.customerId))
+        && getAfter(/databases/$(db)/documents/customers/$(request.resource.data.customerId)).data.telefonoClave == telefono;
+      allow update, delete: if false;
+    }
+
+    match /counters/{year} {
+      allow get: if gestionaTaller();
+      allow create: if gestionaTaller()
+        && request.resource.data.keys().hasOnly(['ultimo'])
+        && request.resource.data.ultimo is int
+        && request.resource.data.ultimo == 1;
+      allow update: if gestionaTaller()
+        && request.resource.data.keys().hasOnly(['ultimo'])
+        && request.resource.data.ultimo is int
+        && request.resource.data.ultimo == resource.data.ultimo + 1;
+      allow list, delete: if false;
+    }
+
+    match /repairOrders/{orderId} {
+      allow get: if gestionaTaller() || (esTecnico() && resource.data.tecnicoId == request.auth.uid);
+      allow list: if gestionaTaller() || (esTecnico() && resource.data.tecnicoId == request.auth.uid);
+      allow create: if gestionaTaller()
+        && ordenValida(request.resource.data)
+        && estadoPublicoSincronizado(request.resource.data, orderId)
+        && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId))
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == null
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'recibido';
+      allow update: if (gestionaTaller() && asignacionValida())
+        || (gestionaTaller()
+          && resource.data.estado == 'listo'
+          && request.resource.data.estado == 'entregado'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','actualizadoEn','ultimaHistoriaId'])
+          && request.resource.data.actualizadoEn == request.time
+          && request.resource.data.ultimaHistoriaId is string
+          && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId))
+          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == 'listo'
+          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'entregado'
+          && (!resource.data.keys().hasAny(['codigoSeguimiento'])
+            || estadoPublicoSincronizado(request.resource.data, orderId)))
+        || (esTecnico()
+          && resource.data.tecnicoId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','actualizadoEn','ultimaHistoriaId'])
+          && transicionTecnica(resource.data.estado, request.resource.data.estado)
+          && request.resource.data.actualizadoEn == request.time
+          && request.resource.data.ultimaHistoriaId is string
+          && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId))
+          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == resource.data.estado
+          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == request.resource.data.estado
+          && (!resource.data.keys().hasAny(['codigoSeguimiento'])
+            || estadoPublicoSincronizado(request.resource.data, orderId)))
+        || (gestionaTaller()
+          && !resource.data.keys().hasAny(['codigoSeguimiento'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['codigoSeguimiento','actualizadoEn'])
+          && codigoSeguimientoValido(request.resource.data.codigoSeguimiento)
+          && request.resource.data.actualizadoEn == request.time
+          && estadoPublicoSincronizado(request.resource.data, orderId));
+      allow delete: if false;
+
+      match /history/{historyId} {
+        allow get, list: if gestionaTaller()
+          || (esTecnico() && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid);
+        allow create: if historialValido(request.resource.data)
+          && (
+            (gestionaTaller()
+              && request.resource.data.estadoAnterior == null
+              && request.resource.data.estadoNuevo == 'recibido'
+              && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId))
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId)
+            || (esTecnico()
+              && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid
+              && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == request.resource.data.estadoAnterior
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == request.resource.data.estadoNuevo
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId)
+            || (gestionaTaller()
+              && request.resource.data.estadoAnterior == 'listo'
+              && request.resource.data.estadoNuevo == 'entregado'
+              && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == 'listo'
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == 'entregado'
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId)
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    match /publicOrderStatus/{codigo} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if statusPublicoValido(request.resource.data, codigo)
+        && (gestionaTaller()
+          || (esTecnico()
+            && get(/databases/$(db)/documents/repairOrders/$(request.resource.data.orderId)).data.tecnicoId == request.auth.uid));
+      allow delete: if false;
+    }
+  }
+}

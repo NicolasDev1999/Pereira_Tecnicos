@@ -1,0 +1,568 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where,
+} from 'firebase/firestore'
+import { jsPDF } from 'jspdf'
+import { db } from './firebase'
+import { useSesion } from './auth'
+import { nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
+
+interface Cliente {
+  id: string
+  nombre: string
+  telefono: string
+  correo: string
+}
+
+interface Orden {
+  id: string
+  numero: string
+  codigoSeguimiento?: string
+  clienteId: string
+  clienteNombre: string
+  clienteCorreo: string
+  clienteTelefono: string
+  equipo: string
+  falla: string
+  tecnicoId: string | null
+  tecnicoNombre: string | null
+  estado: string
+  prioridad: string
+  fechaEstimada: Timestamp | Date | null
+  presupuesto: number | null
+  creadoEn: Timestamp | Date
+}
+
+interface Tecnico {
+  id: string
+  nombre: string
+  activo: boolean
+}
+
+const formularioInicial = {
+  clienteId: '',
+  equipo: '',
+  falla: '',
+  prioridad: 'normal',
+  fechaEstimada: '',
+  presupuesto: '',
+}
+
+function fechaTexto(valor: Timestamp | Date | null | undefined) {
+  if (!valor) return 'Sin definir'
+  const fecha = valor instanceof Timestamp ? valor.toDate() : valor
+  return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium' }).format(fecha)
+}
+
+function tokensDe(texto: string) {
+  return [...new Set(texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/).filter(palabra => palabra.length > 1))]
+}
+
+export default function Ordenes() {
+  const navigate = useNavigate()
+  const { user, perfil } = useSesion()
+  const [clientes, setClientes] = useState<Cliente[] | null>(null)
+  const [tecnicos, setTecnicos] = useState<Tecnico[] | null>(null)
+  const [ordenes, setOrdenes] = useState<Orden[] | null>(null)
+  const [formulario, setFormulario] = useState(formularioInicial)
+  const [aviso, setAviso] = useState('')
+  const [ocupado, setOcupado] = useState(false)
+  const [ordenOcupada, setOrdenOcupada] = useState('')
+
+  useEffect(() => onSnapshot(collection(db, 'customers'),
+    snapshot => setClientes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Cliente))),
+    error => {
+      console.error('No se pudieron cargar los clientes para recepción.', error)
+      setClientes([])
+      setAviso('No se pudieron cargar los clientes. Verifica las reglas de Firestore y tu conexión.')
+    }), [])
+
+  useEffect(() => onSnapshot(query(collection(db, 'users'), where('rol', '==', 'tecnico')),
+    snapshot => setTecnicos(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Tecnico))),
+    error => {
+      console.error('No se pudieron cargar los técnicos.', error)
+      setTecnicos([])
+      setAviso('No se pudieron cargar los técnicos. Verifica las reglas de Firestore y tu conexión.')
+    }), [])
+
+  useEffect(() => onSnapshot(query(collection(db, 'repairOrders'), orderBy('creadoEn', 'desc')),
+    snapshot => setOrdenes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Orden))),
+    error => {
+      console.error('No se pudieron cargar las órdenes.', error)
+      setOrdenes([])
+      setAviso('No se pudieron cargar las órdenes. Verifica las reglas de Firestore y tu conexión.')
+    }), [])
+
+  async function crearOrden(ev: FormEvent) {
+    ev.preventDefault()
+    setAviso('')
+    const cliente = clientes?.find(c => c.id === formulario.clienteId)
+    if (!cliente) {
+      setAviso('Selecciona un cliente registrado.')
+      return
+    }
+    if (!user || !perfil) {
+      setAviso('La sesión no está disponible. Vuelve a iniciar sesión.')
+      return
+    }
+    const presupuesto = formulario.presupuesto.trim() ? Number(formulario.presupuesto) : null
+    if (presupuesto !== null && (!Number.isFinite(presupuesto) || presupuesto < 0)) {
+      setAviso('El presupuesto debe ser un valor igual o mayor que cero.')
+      return
+    }
+
+    setOcupado(true)
+    const year = new Date().getFullYear()
+    const contadorRef = doc(db, 'counters', String(year))
+    const ordenRef = doc(collection(db, 'repairOrders'))
+    const historialRef = doc(collection(db, 'repairOrders', ordenRef.id, 'history'))
+    const codigoSeguimiento = nuevoCodigoSeguimiento()
+    const estadoPublicoRef = doc(db, 'publicOrderStatus', codigoSeguimiento)
+    try {
+      await runTransaction(db, async transaction => {
+        const contador = await transaction.get(contadorRef)
+        const ultimo = contador.exists() ? contador.data().ultimo : 0
+        if (!Number.isSafeInteger(ultimo) || ultimo < 0) {
+          throw new Error('El consecutivo de órdenes no es válido.')
+        }
+        const consecutivo = ultimo + 1
+        const numero = `REP-${year}-${String(consecutivo).padStart(5, '0')}`
+        const fechaEstimada = formulario.fechaEstimada
+          ? new Date(`${formulario.fechaEstimada}T12:00:00`)
+          : null
+        const ahora = serverTimestamp()
+
+        transaction.set(contadorRef, { ultimo: consecutivo })
+        transaction.set(ordenRef, {
+          numero,
+          codigoSeguimiento,
+          clienteId: cliente.id,
+          clienteNombre: cliente.nombre,
+          clienteCorreo: cliente.correo ?? '',
+          clienteTelefono: cliente.telefono,
+          equipo: formulario.equipo.trim(),
+          falla: formulario.falla.trim(),
+          tecnicoId: null,
+          tecnicoNombre: null,
+          estado: 'recibido',
+          prioridad: formulario.prioridad,
+          fechaEstimada,
+          presupuesto,
+          searchTokens: tokensDe(`${numero} ${cliente.nombre} ${cliente.telefono} ${formulario.equipo} ${formulario.falla}`),
+          creadoEn: ahora,
+          actualizadoEn: ahora,
+          ultimaHistoriaId: historialRef.id,
+        })
+        transaction.set(historialRef, {
+          estadoAnterior: null,
+          estadoNuevo: 'recibido',
+          usuarioId: user.uid,
+          usuarioNombre: perfil.nombre,
+          comentario: 'Orden recibida en el taller.',
+          creadoEn: ahora,
+        })
+        transaction.set(estadoPublicoRef, {
+          orderId: ordenRef.id,
+          numero,
+          equipo: formulario.equipo.trim(),
+          estado: 'recibido',
+          fechaEstimada,
+          actualizadoEn: ahora,
+        })
+      })
+      navigate(`/ordenes/${ordenRef.id}/comprobante`)
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('El consecutivo')) {
+        setAviso(error.message)
+      } else {
+        console.error('No se pudo crear la orden de reparación.', error)
+        setAviso('No se pudo crear la orden. Verifica las reglas de Firestore y tu conexión.')
+      }
+    } finally {
+      setOcupado(false)
+    }
+  }
+
+  async function asignarTecnico(orden: Orden, tecnicoId: string) {
+    const tecnico = tecnicos?.find(t => t.id === tecnicoId && t.activo)
+    if (tecnicoId && !tecnico) {
+      setAviso('Solo se pueden asignar técnicos activos.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAviso('')
+    try {
+      await updateDoc(doc(db, 'repairOrders', orden.id), {
+        tecnicoId: tecnico?.id ?? null,
+        tecnicoNombre: tecnico?.nombre ?? null,
+        actualizadoEn: serverTimestamp(),
+      })
+      setAviso(tecnico ? `Orden asignada a ${tecnico.nombre}.` : 'Se quitó la asignación de técnico.')
+    } catch (error) {
+      console.error('No se pudo asignar el técnico a la orden.', error)
+      setAviso('No se pudo asignar el técnico. Verifica las reglas de Firestore y que siga activo.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  async function marcarEntregada(orden: Orden) {
+    if (!user || !perfil) {
+      setAviso('La sesión no está disponible. Vuelve a iniciar sesión.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAviso('')
+    const ordenRef = doc(db, 'repairOrders', orden.id)
+    const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
+    try {
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists() || snapshot.data().estado !== 'listo') {
+          throw new Error('La orden debe estar lista antes de registrar su entrega.')
+        }
+        const ahora = serverTimestamp()
+        const codigoSeguimiento = snapshot.data().codigoSeguimiento as string | undefined
+        transaction.update(ordenRef, {
+          estado: 'entregado',
+          actualizadoEn: ahora,
+          ultimaHistoriaId: historialRef.id,
+        })
+        transaction.set(historialRef, {
+          estadoAnterior: 'listo',
+          estadoNuevo: 'entregado',
+          usuarioId: user.uid,
+          usuarioNombre: perfil.nombre,
+          comentario: 'Entrega registrada en recepción.',
+          creadoEn: ahora,
+        })
+        if (codigoSeguimiento) {
+          transaction.set(doc(db, 'publicOrderStatus', codigoSeguimiento), {
+            orderId: orden.id,
+            numero: snapshot.data().numero,
+            equipo: snapshot.data().equipo,
+            estado: 'entregado',
+            fechaEstimada: snapshot.data().fechaEstimada ?? null,
+            actualizadoEn: ahora,
+          })
+        }
+      })
+      setAviso(`La orden ${orden.numero} quedó marcada como entregada.`)
+    } catch (error) {
+      console.error('No se pudo registrar la entrega.', error)
+      setAviso(error instanceof Error && error.message.startsWith('La orden debe')
+        ? error.message
+        : 'No se pudo registrar la entrega. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  return (
+    <section className="grid gap-5">
+      <div>
+        <h1 className="text-2xl font-semibold">Órdenes de reparación</h1>
+        <p className="mt-1 text-sm text-slate-400">Recibe equipos, registra la falla y genera el comprobante.</p>
+      </div>
+
+      <form onSubmit={crearOrden} className="panel grid gap-3 md:grid-cols-2">
+        <label className="md:col-span-2">Cliente
+          <select className="campo" required value={formulario.clienteId}
+            onChange={e => setFormulario({ ...formulario, clienteId: e.target.value })}>
+            <option value="">Selecciona un cliente</option>
+            {(clientes ?? []).map(cliente =>
+              <option key={cliente.id} value={cliente.id}>
+                CLI-{cliente.id.toUpperCase()} — {cliente.nombre} — {cliente.telefono}
+              </option>)}
+          </select>
+          {clientes?.length === 0 && <span className="mt-1 block text-sm text-amber-300">Primero registra un cliente.</span>}
+        </label>
+        <label>Equipo
+          <input className="campo" required minLength={2} value={formulario.equipo}
+            onChange={e => setFormulario({ ...formulario, equipo: e.target.value })} placeholder="Ej.: amplificador" />
+        </label>
+        <label>Prioridad
+          <select className="campo" value={formulario.prioridad}
+            onChange={e => setFormulario({ ...formulario, prioridad: e.target.value })}>
+            <option value="normal">Normal</option>
+            <option value="alta">Alta</option>
+          </select>
+        </label>
+        <label className="md:col-span-2">Falla reportada
+          <textarea className="campo min-h-24" required minLength={2} value={formulario.falla}
+            onChange={e => setFormulario({ ...formulario, falla: e.target.value })} />
+        </label>
+        <label>Fecha estimada (opcional)
+          <input className="campo" type="date" value={formulario.fechaEstimada}
+            onChange={e => setFormulario({ ...formulario, fechaEstimada: e.target.value })} />
+        </label>
+        <label>Presupuesto estimado (opcional)
+          <input className="campo" type="number" min="0" step="0.01" value={formulario.presupuesto}
+            onChange={e => setFormulario({ ...formulario, presupuesto: e.target.value })} />
+        </label>
+        <div className="md:col-span-2">
+          <button className="boton" disabled={ocupado || !clientes?.length}>
+            {ocupado ? 'Creando orden…' : 'Crear orden y comprobante'}
+          </button>
+        </div>
+      </form>
+
+      {aviso && <p role="status" className="text-cyan-300">{aviso}</p>}
+
+      <div className="panel overflow-x-auto">
+        <h2 className="mb-3 text-lg font-semibold">Órdenes recibidas</h2>
+        {ordenes === null ? <p>Cargando órdenes…</p> : ordenes.length === 0
+          ? <p className="text-slate-400">Aún no hay órdenes de reparación.</p>
+          : <table className="w-full text-left">
+            <thead><tr className="text-slate-400">
+              <th className="py-2">Número</th><th>Cliente</th><th>Equipo</th><th>Estado</th><th>Técnico</th><th>Fecha</th><th>Acciones</th>
+            </tr></thead>
+            <tbody>{ordenes.map(orden =>
+              <tr key={orden.id} className="border-t border-slate-700">
+                <td className="py-2 font-medium">{orden.numero}</td>
+                <td>{orden.clienteNombre}</td>
+                <td>{orden.equipo}</td>
+                <td>{orden.estado}</td>
+                <td>
+                  {tecnicos === null ? 'Cargando…' : <select className="campo min-w-40" aria-label={`Técnico para ${orden.numero}`}
+                    disabled={ordenOcupada === orden.id}
+                    value={orden.tecnicoId ?? ''}
+                    onChange={e => asignarTecnico(orden, e.target.value)}>
+                    <option value="">Sin asignar</option>
+                    {tecnicos.map(tecnico =>
+                      <option key={tecnico.id} value={tecnico.id} disabled={!tecnico.activo && tecnico.id !== orden.tecnicoId}>
+                        {tecnico.nombre}{tecnico.activo ? '' : ' (inactivo)'}
+                      </option>)}
+                  </select>}
+                </td>
+                <td>{fechaTexto(orden.creadoEn)}</td>
+                <td className="py-2">
+                  <div className="grid justify-items-start gap-2">
+                    <Link className="text-cyan-300 underline" to={`/ordenes/${orden.id}/comprobante`}>Comprobante</Link>
+                    {orden.estado === 'listo' && <button className="text-cyan-300 underline" disabled={ordenOcupada === orden.id}
+                      onClick={() => marcarEntregada(orden)}>Marcar entregada</button>}
+                  </div>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>}
+      </div>
+    </section>
+  )
+}
+
+function construirPdf(orden: Orden, urlSeguimiento: string) {
+  const pdf = new jsPDF({ format: 'a5', unit: 'mm' })
+  const ancho = pdf.internal.pageSize.getWidth()
+  const margen = 14
+  const anchoTexto = ancho - margen * 2
+  let y = 18
+
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(18)
+  pdf.text('Taller de audio', ancho / 2, y, { align: 'center' })
+  y += 8
+  pdf.setFont('helvetica', 'normal')
+  pdf.setFontSize(11)
+  pdf.text('Comprobante de recepción', ancho / 2, y, { align: 'center' })
+  y += 8
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(14)
+  pdf.text(orden.numero, ancho / 2, y, { align: 'center' })
+  y += 10
+  pdf.setDrawColor(150)
+  pdf.line(margen, y, ancho - margen, y)
+  y += 8
+
+  const agregarLinea = (titulo: string, valor: string) => {
+    const lineas = pdf.splitTextToSize(`${titulo}: ${valor}`, anchoTexto)
+    const alto = lineas.length * 5 + 3
+    if (y + alto > 190) {
+      pdf.addPage()
+      y = 18
+    }
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(10)
+    pdf.text(lineas, margen, y)
+    y += alto
+  }
+
+  agregarLinea('Fecha', fechaTexto(orden.creadoEn))
+  agregarLinea('Cliente', orden.clienteNombre)
+  agregarLinea('ID cliente', `CLI-${orden.clienteId.toUpperCase()}`)
+  agregarLinea('Teléfono', orden.clienteTelefono)
+  if (orden.clienteCorreo) agregarLinea('Correo', orden.clienteCorreo)
+  agregarLinea('Equipo', orden.equipo)
+  agregarLinea('Falla reportada', orden.falla)
+  agregarLinea('Prioridad', orden.prioridad === 'alta' ? 'Alta' : 'Normal')
+  agregarLinea('Estado', orden.estado)
+  agregarLinea('Fecha estimada', fechaTexto(orden.fechaEstimada))
+  agregarLinea('Presupuesto estimado', orden.presupuesto === null
+    ? 'Pendiente'
+    : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto))
+  if (orden.codigoSeguimiento) {
+    agregarLinea('Código privado de seguimiento', orden.codigoSeguimiento)
+    agregarLinea('Consulta en línea', urlSeguimiento)
+  }
+  return pdf
+}
+
+export function Comprobante() {
+  const { id } = useParams()
+  const [orden, setOrden] = useState<Orden | null>(null)
+  const [cargando, setCargando] = useState(true)
+  const [aviso, setAviso] = useState('')
+  const [creandoSeguimiento, setCreandoSeguimiento] = useState(false)
+
+  useEffect(() => {
+    if (!id) {
+      setAviso('No se indicó una orden.')
+      setCargando(false)
+      return
+    }
+    return onSnapshot(doc(db, 'repairOrders', id),
+      snapshot => {
+        setOrden(snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } as Orden : null)
+        setCargando(false)
+      },
+      error => {
+        console.error('No se pudo cargar el comprobante.', error)
+        setAviso('No se pudo cargar el comprobante. Verifica las reglas de Firestore y tu conexión.')
+        setCargando(false)
+      })
+  }, [id])
+
+  useEffect(() => {
+    if (!orden) return
+    const tituloAnterior = document.title
+    document.title = nombreArchivoSeguro(orden.equipo)
+    return () => { document.title = tituloAnterior }
+  }, [orden?.equipo])
+
+  async function activarSeguimiento() {
+    if (!id || !orden) return
+    setCreandoSeguimiento(true)
+    setAviso('')
+    const codigo = nuevoCodigoSeguimiento()
+    const ordenRef = doc(db, 'repairOrders', id)
+    const estadoPublicoRef = doc(db, 'publicOrderStatus', codigo)
+    try {
+      const codigoFinal = await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists()) throw new Error('No se encontró la orden.')
+        const actual = snapshot.data()
+        if (actual.codigoSeguimiento) return actual.codigoSeguimiento as string
+        const ahora = serverTimestamp()
+        transaction.update(ordenRef, { codigoSeguimiento: codigo, actualizadoEn: ahora })
+        transaction.set(estadoPublicoRef, {
+          orderId: id,
+          numero: actual.numero,
+          equipo: actual.equipo,
+          estado: actual.estado,
+          fechaEstimada: actual.fechaEstimada ?? null,
+          actualizadoEn: ahora,
+        })
+        return codigo
+      })
+      setAviso(`Seguimiento activado. Código: ${codigoFinal}`)
+    } catch (error) {
+      console.error('No se pudo activar el seguimiento público.', error)
+      setAviso('No se pudo activar el seguimiento. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setCreandoSeguimiento(false)
+    }
+  }
+
+  function urlSeguimiento() {
+    if (!orden?.codigoSeguimiento) return ''
+    return `${window.location.origin}${import.meta.env.BASE_URL}consulta?codigo=${orden.codigoSeguimiento}`
+  }
+
+  function descargarPdf() {
+    if (!orden) return
+    construirPdf(orden, urlSeguimiento()).save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
+  }
+
+  async function enviarPorWhatsApp() {
+    if (!orden) return
+    if (!orden.codigoSeguimiento) {
+      setAviso('Activa primero el código de seguimiento para compartir el recibo.')
+      return
+    }
+    const link = urlSeguimiento()
+    const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tu equipo ${orden.equipo}. Consulta el estado aquí: ${link}`
+    const pdf = construirPdf(orden, link)
+    const archivo = new File([pdf.output('blob')], `${nombreArchivoSeguro(orden.equipo)}.pdf`, { type: 'application/pdf' })
+    const wa = numeroWhatsApp(orden.clienteTelefono)
+    const urlWhatsApp = `https://wa.me/${wa}?text=${encodeURIComponent(mensaje)}`
+
+    if (navigator.canShare?.({ files: [archivo] }) && navigator.share) {
+      try {
+        await navigator.share({ files: [archivo], title: orden.numero, text: mensaje })
+        return
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        console.error('No se pudo compartir el PDF desde el navegador.', error)
+        window.location.assign(urlWhatsApp)
+        return
+      }
+    }
+    window.open(urlWhatsApp, '_blank', 'noopener,noreferrer')
+  }
+
+  if (cargando) return <p>Cargando comprobante…</p>
+  if (!orden) return <section className="grid gap-4"><p role="alert">{aviso || 'No se encontró la orden.'}</p><Link className="enlace" to="/ordenes">Volver a órdenes</Link></section>
+
+  return (
+    <section className="mx-auto grid max-w-2xl gap-4">
+      <div className="no-print flex flex-wrap gap-3">
+        <Link className="boton" to="/ordenes">Volver a órdenes</Link>
+        <button className="boton" onClick={() => window.print()}>Imprimir</button>
+        <button className="rounded border border-cyan-400 px-4 py-2 text-cyan-200" onClick={descargarPdf}>Descargar PDF</button>
+        <button className="rounded border border-emerald-700 px-4 py-2 text-emerald-300"
+          disabled={!orden.codigoSeguimiento} onClick={enviarPorWhatsApp}>
+          Enviar por WhatsApp
+        </button>
+      </div>
+      {!orden.codigoSeguimiento
+        ? <div className="no-print panel grid gap-2">
+          <p>Esta orden es anterior al seguimiento en línea. Actívalo para que el cliente pueda consultar su estado sin crear una cuenta.</p>
+          <button className="boton justify-self-start" disabled={creandoSeguimiento} onClick={activarSeguimiento}>
+            {creandoSeguimiento ? 'Activando…' : 'Activar seguimiento del cliente'}
+          </button>
+        </div>
+        : <div className="no-print panel grid gap-2">
+          <p><strong>Código privado de seguimiento:</strong> <span className="font-mono break-all">{orden.codigoSeguimiento}</span></p>
+          <a className="text-cyan-300 underline" href={urlSeguimiento()} target="_blank" rel="noreferrer">Abrir consulta pública</a>
+        </div>}
+      {aviso && <p role="status" className="no-print text-cyan-300">{aviso}</p>}
+      <article id="comprobante" className="panel grid gap-5">
+        <header className="border-b border-slate-600 pb-4 text-center">
+          <h1 className="text-2xl font-bold">Taller de audio</h1>
+          <p className="mt-1 text-slate-400">Comprobante de recepción de equipo</p>
+          <p className="mt-3 text-xl font-semibold">{orden.numero}</p>
+        </header>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <p><strong>Fecha de recepción:</strong><br />{fechaTexto(orden.creadoEn)}</p>
+          <p><strong>Estado:</strong><br />{orden.estado}</p>
+          <p><strong>Cliente:</strong><br />{orden.clienteNombre}</p>
+          <p><strong>ID de cliente:</strong><br />CLI-{orden.clienteId.toUpperCase()}</p>
+          <p><strong>Teléfono:</strong><br />{orden.clienteTelefono}</p>
+          {orden.clienteCorreo && <p><strong>Correo:</strong><br />{orden.clienteCorreo}</p>}
+          <p><strong>Equipo:</strong><br />{orden.equipo}</p>
+          <p><strong>Prioridad:</strong><br />{orden.prioridad}</p>
+          <p className="sm:col-span-2"><strong>Falla reportada:</strong><br />{orden.falla}</p>
+          <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
+          <p><strong>Presupuesto estimado:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
+          {orden.codigoSeguimiento && <p className="sm:col-span-2"><strong>Código privado para consultar el estado:</strong><br /><span className="break-all font-mono">{orden.codigoSeguimiento}</span></p>}
+        </div>
+        {orden.codigoSeguimiento && <p className="break-words text-sm text-slate-400">Consulta el estado de tu equipo en: {urlSeguimiento()}</p>}
+        <footer className="border-t border-slate-600 pt-4 text-sm text-slate-400">
+          Conserve este comprobante para consultar el estado de su equipo.
+        </footer>
+      </article>
+    </section>
+  )
+}

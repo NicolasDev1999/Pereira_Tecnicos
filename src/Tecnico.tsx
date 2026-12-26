@@ -1,0 +1,474 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, where,
+} from 'firebase/firestore'
+import { db } from './firebase'
+import { useSesion } from './auth'
+import { codigoCliente, numeroWhatsApp } from './formatos'
+
+type Estado = 'recibido' | 'diagnostico' | 'reparacion' | 'esperando_repuesto' | 'listo' | 'entregado'
+
+interface Orden {
+  id: string
+  numero: string
+  codigoSeguimiento?: string
+  clienteNombre: string
+  clienteCorreo?: string
+  clienteTelefono: string
+  clienteId?: string
+  equipo: string
+  falla: string
+  estado: Estado
+  prioridad: string
+  fechaEstimada: Timestamp | Date | null
+  presupuesto: number | null
+  creadoEn: Timestamp | Date
+  actualizadoEn?: Timestamp | Date
+}
+
+interface RegistroTecnico {
+  id: string
+  archivado: boolean
+  nota: string
+  resumen: ResumenOrden
+}
+
+interface ResumenOrden {
+  numero: string
+  clienteNombre: string
+  clienteCorreo: string
+  clienteTelefono: string
+  clienteId: string
+  equipo: string
+  falla: string
+  estado: Estado
+  prioridad: string
+  fechaEstimada: Timestamp | Date | null
+  presupuesto: number | null
+  creadoEn: Timestamp | Date
+}
+
+interface Evento {
+  id: string
+  estadoAnterior: Estado | null
+  estadoNuevo: Estado
+  usuarioNombre: string
+  comentario: string
+  creadoEn: Timestamp | Date
+}
+
+const etiquetasEstado: Record<Estado, string> = {
+  recibido: 'Recibido',
+  diagnostico: 'En diagnóstico',
+  reparacion: 'En reparación',
+  esperando_repuesto: 'Esperando repuesto',
+  listo: 'Listo para entrega',
+  entregado: 'Entregado',
+}
+
+const accionesPorEstado: Record<Estado, { estado: Estado; texto: string }[]> = {
+  recibido: [{ estado: 'diagnostico', texto: 'Iniciar diagnóstico' }],
+  diagnostico: [
+    { estado: 'reparacion', texto: 'Iniciar reparación' },
+    { estado: 'esperando_repuesto', texto: 'Esperar repuesto' },
+    { estado: 'listo', texto: 'Marcar listo' },
+  ],
+  reparacion: [
+    { estado: 'esperando_repuesto', texto: 'Esperar repuesto' },
+    { estado: 'listo', texto: 'Marcar listo' },
+  ],
+  esperando_repuesto: [
+    { estado: 'reparacion', texto: 'Continuar reparación' },
+    { estado: 'listo', texto: 'Marcar listo' },
+  ],
+  listo: [],
+  entregado: [],
+}
+
+function fechaTexto(valor: Timestamp | Date | null | undefined) {
+  if (!valor) return 'Sin definir'
+  const fecha = valor instanceof Timestamp ? valor.toDate() : valor
+  return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium' }).format(fecha)
+}
+
+function fechaHoraTexto(valor: Timestamp | Date) {
+  const fecha = valor instanceof Timestamp ? valor.toDate() : valor
+  return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(fecha)
+}
+
+function normalizar(texto: string) {
+  return texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+}
+
+function HistorialOrden({ id }: { id: string }) {
+  const [eventos, setEventos] = useState<Evento[] | null>(null)
+  const [aviso, setAviso] = useState('')
+
+  useEffect(() => onSnapshot(
+    query(collection(db, 'repairOrders', id, 'history'), orderBy('creadoEn', 'desc')),
+    snapshot => {
+      setEventos(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Evento)))
+      setAviso('')
+    },
+    error => {
+      console.error(`No se pudo cargar el historial de la orden ${id}.`, error)
+      setAviso('No se pudo cargar el historial.')
+      setEventos([])
+    }), [id])
+
+  return (
+    <details className="border-t border-slate-700 pt-3">
+      <summary className="cursor-pointer text-sm font-medium text-cyan-300">Historial</summary>
+      {aviso && <p role="status" className="mt-2 text-sm text-amber-300">{aviso}</p>}
+      {eventos === null ? <p className="mt-2 text-sm text-slate-400">Cargando historial…</p>
+        : eventos.length === 0 ? <p className="mt-2 text-sm text-slate-400">Sin movimientos.</p>
+          : <ol className="mt-3 grid gap-3">
+            {eventos.map(evento =>
+              <li key={evento.id} className="border-l-2 border-slate-600 pl-3 text-sm">
+                <p className="font-medium">{evento.estadoAnterior ? `${etiquetasEstado[evento.estadoAnterior]} → ` : ''}{etiquetasEstado[evento.estadoNuevo]}</p>
+                <p className="text-slate-400">{fechaHoraTexto(evento.creadoEn)} · {evento.usuarioNombre}</p>
+                {evento.comentario && <p className="mt-1">{evento.comentario}</p>}
+              </li>)}
+          </ol>}
+    </details>
+  )
+}
+
+function TarjetaOrden({
+  orden, registro, editable, ocupado, onCambiarEstado, onGuardarRegistro,
+}: {
+  orden: Orden
+  registro?: RegistroTecnico
+  editable: boolean
+  ocupado: boolean
+  onCambiarEstado: (orden: Orden, estado: Estado, comentario: string) => Promise<void>
+  onGuardarRegistro: (orden: Orden, nota: string, archivado: boolean) => Promise<void>
+}) {
+  const [comentario, setComentario] = useState('')
+  const [nota, setNota] = useState(registro?.nota ?? '')
+  const [abierta, setAbierta] = useState(false)
+  const acciones = accionesPorEstado[orden.estado] ?? []
+  const archivado = registro?.archivado === true
+  const telefono = orden.clienteTelefono.replace(/[^\d+]/g, '')
+  const telefonoWA = numeroWhatsApp(orden.clienteTelefono)
+
+  useEffect(() => setNota(registro?.nota ?? ''), [registro?.nota])
+
+  return (
+    <details className="panel" onToggle={e => setAbierta(e.currentTarget.open)}>
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">{orden.numero} · {orden.equipo}</h2>
+          <p className="text-sm text-slate-400">{orden.clienteNombre} · {orden.clienteTelefono}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="rounded border border-cyan-700 px-3 py-1 text-cyan-200">{etiquetasEstado[orden.estado]}</span>
+          <span className="text-slate-400">{archivado ? 'Archivada' : 'Ver detalles'}</span>
+        </div>
+      </summary>
+
+      <div className="mt-4 grid gap-4 border-t border-slate-700 pt-4">
+        <section className="grid gap-2">
+          <h3 className="font-medium">Contacto del cliente</h3>
+          <p>{orden.clienteNombre} · {codigoCliente(orden.clienteId ?? '')}</p>
+          <p>{orden.clienteTelefono}</p>
+          {orden.clienteCorreo && <p><a className="text-cyan-300 underline" href={`mailto:${orden.clienteCorreo}`}>{orden.clienteCorreo}</a></p>}
+          <div className="flex flex-wrap gap-2">
+            <a className="rounded border border-slate-500 px-3 py-2 text-sm" href={`tel:${telefono}`}>Llamar</a>
+            {telefonoWA && <a className="rounded border border-emerald-700 px-3 py-2 text-sm text-emerald-300"
+              href={`https://wa.me/${telefonoWA}`} target="_blank" rel="noreferrer">WhatsApp</a>}
+          </div>
+        </section>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <p><strong>Falla reportada:</strong><br />{orden.falla}</p>
+          <p><strong>Prioridad:</strong><br />{orden.prioridad === 'alta' ? 'Alta' : 'Normal'}</p>
+          <p><strong>Recibido:</strong><br />{fechaTexto(orden.creadoEn)}</p>
+          <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
+          <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
+        </div>
+
+        {editable && acciones.length > 0 && <div className="grid gap-3 border-t border-slate-700 pt-3">
+          <label>Comentario del trabajo (opcional)
+            <textarea className="campo min-h-20" maxLength={500} value={comentario}
+              onChange={e => setComentario(e.target.value)} placeholder="Agrega un detalle para el historial" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {acciones.map(accion =>
+              <button key={accion.estado} className="boton" disabled={ocupado}
+                onClick={() => onCambiarEstado(orden, accion.estado, comentario)}>
+                {ocupado ? 'Guardando…' : accion.texto}
+              </button>)}
+          </div>
+        </div>}
+
+        {orden.estado === 'listo' && <p className="text-sm text-emerald-300">La recepción registrará la entrega al cliente.</p>}
+        <details className="border-t border-slate-700 pt-3">
+          <summary className="cursor-pointer font-medium text-cyan-300">
+            Notas personales{nota ? ' · Nota guardada' : ''} <span className="text-sm text-slate-400">(solo tú las ves)</span>
+          </summary>
+          <div className="mt-3 grid gap-3">
+            {editable
+              ? <>
+                <textarea className="campo min-h-24" maxLength={2000} value={nota}
+                  onChange={e => setNota(e.target.value)} placeholder="Anota observaciones para tu seguimiento" />
+                <div className="flex flex-wrap gap-2">
+                  <button className="boton" disabled={ocupado} onClick={() => onGuardarRegistro(orden, nota, archivado)}>
+                    {ocupado ? 'Guardando…' : 'Guardar nota'}
+                  </button>
+                  {archivado
+                    ? <button className="rounded border border-slate-500 px-4 py-2" disabled={ocupado}
+                      onClick={() => onGuardarRegistro(orden, nota, false)}>Restaurar a mis órdenes</button>
+                    : orden.estado === 'entregado' && <button className="rounded border border-slate-500 px-4 py-2" disabled={ocupado}
+                      onClick={() => onGuardarRegistro(orden, nota, true)}>Archivar</button>}
+                </div>
+              </>
+              : <div className="whitespace-pre-wrap rounded border border-slate-700 p-3 text-sm text-slate-300">
+                {nota || 'Sin nota personal guardada.'}
+                <p className="mt-2 text-slate-500">Esta orden ya no está asignada a tu usuario; el registro es de solo lectura.</p>
+              </div>}
+          </div>
+        </details>
+        {editable && abierta && <HistorialOrden id={orden.id} />}
+      </div>
+    </details>
+  )
+}
+
+export default function Tecnico() {
+  const { user, perfil } = useSesion()
+  const [ordenes, setOrdenes] = useState<Orden[] | null>(null)
+  const [registros, setRegistros] = useState<Record<string, RegistroTecnico> | null>(null)
+  const [avisoOrdenes, setAvisoOrdenes] = useState('')
+  const [avisoRegistros, setAvisoRegistros] = useState('')
+  const [avisoAccion, setAvisoAccion] = useState('')
+  const [ordenOcupada, setOrdenOcupada] = useState('')
+  const [busqueda, setBusqueda] = useState('')
+  const [pestana, setPestana] = useState<'asignadas' | 'entregadas' | 'archivo'>('asignadas')
+
+  useEffect(() => {
+    if (!user) {
+      setOrdenes([])
+      return
+    }
+    return onSnapshot(query(collection(db, 'repairOrders'), where('tecnicoId', '==', user.uid)),
+      snapshot => {
+        setOrdenes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Orden))
+          .sort((a, b) => {
+            const fechaA = a.actualizadoEn instanceof Timestamp ? a.actualizadoEn.toMillis() : a.actualizadoEn?.getTime() ?? 0
+            const fechaB = b.actualizadoEn instanceof Timestamp ? b.actualizadoEn.toMillis() : b.actualizadoEn?.getTime() ?? 0
+            return fechaB - fechaA
+          }))
+        setAvisoOrdenes('')
+      },
+      error => {
+        console.error('No se pudieron cargar las órdenes asignadas.', error)
+        setOrdenes([])
+        setAvisoOrdenes('No se pudieron cargar tus órdenes. Verifica que se hayan publicado las reglas actualizadas de Firestore.')
+      })
+  }, [user])
+
+  useEffect(() => {
+    if (!user) {
+      setRegistros({})
+      return
+    }
+    return onSnapshot(collection(db, 'users', user.uid, 'technicianEntries'),
+      snapshot => {
+        setRegistros(Object.fromEntries(snapshot.docs.map(d =>
+          [d.id, { id: d.id, ...d.data() } as RegistroTecnico])))
+        setAvisoRegistros('')
+      },
+      error => {
+        console.error('No se pudieron cargar las notas y el archivo personal.', error)
+        setRegistros({})
+        setAvisoRegistros('No se pudieron cargar tus notas o archivo. Verifica las reglas actualizadas de Firestore.')
+      })
+  }, [user])
+
+  const ordenesVisibles = useMemo(() => {
+    const termino = normalizar(busqueda)
+    const asignadas = ordenes ?? []
+    const idsAsignados = new Set(asignadas.map(orden => orden.id))
+    const archivoGuardado = Object.values(registros ?? {})
+      .filter(registro => registro.archivado && !idsAsignados.has(registro.id))
+      .map(registro => ({ id: registro.id, ...registro.resumen } as Orden))
+    return [...asignadas, ...archivoGuardado].filter(orden => {
+      const estaArchivada = registros?.[orden.id]?.archivado === true
+      const entregada = orden.estado === 'entregado'
+      if (pestana === 'asignadas' && (estaArchivada || entregada)) return false
+      if (pestana === 'entregadas' && (estaArchivada || !entregada)) return false
+      if (pestana === 'archivo' && !estaArchivada) return false
+      if (!termino) return true
+      return [
+        orden.numero,
+        orden.clienteNombre,
+        orden.clienteCorreo ?? '',
+        orden.clienteTelefono,
+        orden.clienteId ?? '',
+        codigoCliente(orden.clienteId ?? ''),
+        orden.equipo,
+        orden.falla,
+      ].some(valor => normalizar(valor).includes(termino))
+    })
+  }, [ordenes, registros, busqueda, pestana])
+
+  const idsAsignados = new Set((ordenes ?? []).map(orden => orden.id))
+  const cantidadArchivadas = Object.values(registros ?? {}).filter(registro => registro.archivado).length
+  const cantidadAsignadas = (ordenes ?? []).filter(orden =>
+    orden.estado !== 'entregado' && !registros?.[orden.id]?.archivado).length
+  const cantidadEntregadas = (ordenes ?? []).filter(orden =>
+    orden.estado === 'entregado' && !registros?.[orden.id]?.archivado).length
+
+  async function cambiarEstado(orden: Orden, estadoNuevo: Estado, comentario: string) {
+    if (!user || !perfil) {
+      setAvisoAccion('La sesión no está disponible. Vuelve a iniciar sesión.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    const ordenRef = doc(db, 'repairOrders', orden.id)
+    const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
+    try {
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists() || snapshot.data().tecnicoId !== user.uid) {
+          throw new Error('La orden ya no está asignada a tu usuario.')
+        }
+        const actual = snapshot.data()
+        const estadoAnterior = actual.estado as Estado
+        if (!accionesPorEstado[estadoAnterior]?.some(accion => accion.estado === estadoNuevo)) {
+          throw new Error('El cambio de estado ya no está disponible.')
+        }
+        const ahora = serverTimestamp()
+        transaction.update(ordenRef, {
+          estado: estadoNuevo,
+          actualizadoEn: ahora,
+          ultimaHistoriaId: historialRef.id,
+        })
+        transaction.set(historialRef, {
+          estadoAnterior,
+          estadoNuevo,
+          usuarioId: user.uid,
+          usuarioNombre: perfil.nombre,
+          comentario: comentario.trim(),
+          creadoEn: ahora,
+        })
+        if (actual.codigoSeguimiento) {
+          transaction.set(doc(db, 'publicOrderStatus', actual.codigoSeguimiento), {
+            orderId: orden.id,
+            numero: actual.numero,
+            equipo: actual.equipo,
+            estado: estadoNuevo,
+            fechaEstimada: actual.fechaEstimada ?? null,
+            actualizadoEn: ahora,
+          })
+        }
+      })
+      setAvisoAccion(`La orden ${orden.numero} ahora está: ${etiquetasEstado[estadoNuevo]}.`)
+    } catch (error) {
+      console.error(`No se pudo actualizar la orden ${orden.numero}.`, error)
+      setAvisoAccion(error instanceof Error && error.message.startsWith('La orden')
+        ? error.message
+        : 'No se pudo actualizar el estado. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  async function guardarRegistro(orden: Orden, nota: string, archivado: boolean) {
+    if (!user) {
+      setAvisoAccion('La sesión no está disponible. Vuelve a iniciar sesión.')
+      return
+    }
+    if (archivado && orden.estado !== 'entregado') {
+      setAvisoAccion('Solo puedes archivar órdenes entregadas.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'technicianEntries', orden.id), {
+        archivado,
+        nota: nota.trim(),
+        resumen: {
+          numero: orden.numero,
+          clienteNombre: orden.clienteNombre,
+          clienteCorreo: orden.clienteCorreo ?? '',
+          clienteTelefono: orden.clienteTelefono,
+          clienteId: orden.clienteId ?? '',
+          equipo: orden.equipo,
+          falla: orden.falla,
+          estado: orden.estado,
+          prioridad: orden.prioridad,
+          fechaEstimada: orden.fechaEstimada ?? null,
+          presupuesto: orden.presupuesto ?? null,
+          creadoEn: orden.creadoEn,
+        },
+        actualizadoEn: serverTimestamp(),
+      })
+      setAvisoAccion(archivado ? `La orden ${orden.numero} se guardó en tu archivo personal.` : 'Nota o archivo actualizado.')
+    } catch (error) {
+      console.error(`No se pudo guardar la nota o el archivo de ${orden.numero}.`, error)
+      setAvisoAccion('No se pudo guardar. Verifica las reglas de Firestore y que la orden siga asignada a ti.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  return (
+    <section className="grid gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Mi espacio de trabajo</h1>
+          <p className="mt-1 text-sm text-slate-400">Hola, {perfil?.nombre}. Busca y organiza tus órdenes asignadas.</p>
+        </div>
+        <div className="flex gap-3 text-sm">
+          <span className="rounded border border-slate-700 px-3 py-2">Por gestionar: {cantidadAsignadas}</span>
+          <span className="rounded border border-slate-700 px-3 py-2">Archivadas: {cantidadArchivadas}</span>
+        </div>
+      </div>
+
+      <label>Buscar en tus órdenes y archivo
+        <input className="campo" type="search" value={busqueda}
+          onChange={e => setBusqueda(e.target.value)}
+          placeholder="Recibo, ID de cliente, nombre, teléfono, correo, equipo o falla" />
+      </label>
+
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Órdenes del técnico">
+        <button role="tab" aria-selected={pestana === 'asignadas'}
+          className={pestana === 'asignadas' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
+          onClick={() => setPestana('asignadas')}>Mis órdenes ({cantidadAsignadas})</button>
+        <button role="tab" aria-selected={pestana === 'entregadas'}
+          className={pestana === 'entregadas' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
+          onClick={() => setPestana('entregadas')}>Entregadas ({cantidadEntregadas})</button>
+        <button role="tab" aria-selected={pestana === 'archivo'}
+          className={pestana === 'archivo' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
+          onClick={() => setPestana('archivo')}>Archivo personal ({cantidadArchivadas})</button>
+      </div>
+
+      {avisoOrdenes && <p role="alert" className="text-amber-300">{avisoOrdenes}</p>}
+      {avisoRegistros && <p role="alert" className="text-amber-300">{avisoRegistros}</p>}
+      {avisoAccion && <p role="status" className="text-cyan-300">{avisoAccion}</p>}
+
+      {ordenes === null || registros === null ? <p>Cargando tus órdenes y datos personales…</p>
+        : ordenesVisibles.length === 0
+          ? <div className="panel text-slate-400">
+            {busqueda
+              ? 'No se encontraron órdenes para esa búsqueda en esta pestaña.'
+              : pestana === 'archivo'
+                ? 'Tu archivo personal está vacío. Puedes archivar una orden desde la pestaña Entregadas.'
+                : pestana === 'entregadas'
+                  ? 'No tienes órdenes entregadas pendientes de archivar.'
+                  : 'No tienes órdenes activas asignadas por ahora.'}
+          </div>
+          : <div className="grid gap-4">
+            {ordenesVisibles.map(orden =>
+              <TarjetaOrden key={orden.id} orden={orden} registro={registros[orden.id]}
+                editable={idsAsignados.has(orden.id)}
+                ocupado={ordenOcupada === orden.id}
+                onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro} />)}
+          </div>}
+    </section>
+  )
+}

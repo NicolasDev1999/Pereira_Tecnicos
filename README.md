@@ -9,11 +9,11 @@
 6. Publicar la aplicación: `npm.cmd run build` (PowerShell) o `npm run build`, luego `npx firebase-tools login` y `npx firebase-tools deploy --project TU_PROYECTO`.
 
 ## Publicación gratis en GitHub Pages
-1. Crea un repositorio **público** llamado `taller-audio` en GitHub Free y sube el contenido de esta carpeta (no incluyas `.env.local`).
+1. Este proyecto se publica en el repositorio **público** `NicolasDev1999/Pereira_Tecnicos` (GitHub Free permite Pages gratis en repositorios públicos). No subas `.env.local`.
 2. En el repositorio abre **Settings → Secrets and variables → Actions → Variables** y agrega `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` y `VITE_FIREBASE_MESSAGING_SENDER_ID` con los valores de la app web de Firebase.
 3. En **Settings → Pages**, selecciona **GitHub Actions** como origen. Cada push a `main` construirá y publicará el sitio; la primera ejecución también puede iniciarse desde **Actions**.
 4. En Firebase Authentication → Settings → Authorized domains, agrega `nicolasdev1999.github.io`. Publica también `firestore.rules` en Firebase; GitHub Pages aloja la interfaz, pero no despliega ni ejecuta Firestore.
-5. La dirección será `https://nicolasdev1999.github.io/taller-audio/`. La configuración web de Firebase queda visible en el navegador por diseño: protege los datos con las reglas de Firestore y no subas claves de servicio ni credenciales privadas.
+5. La dirección será `https://nicolasdev1999.github.io/Pereira_Tecnicos/`. La configuración web de Firebase queda visible en el navegador por diseño: protege los datos con las reglas de Firestore y no subas claves de servicio ni credenciales privadas.
 
 ## Recepción
 - Los roles `admin` y `recepcion` pueden registrar y consultar clientes y crear órdenes de reparación.

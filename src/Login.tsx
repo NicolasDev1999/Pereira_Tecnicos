@@ -1,0 +1,31 @@
+import { useState, type FormEvent } from 'react'
+import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth'
+import { auth } from './firebase'
+
+export default function Login() {
+  const [email, setEmail] = useState(''), [clave, setClave] = useState('')
+  const [aviso, setAviso] = useState(''), [ocupado, setOcupado] = useState(false)
+  async function entrar(ev: FormEvent) {
+    ev.preventDefault(); setOcupado(true); setAviso('')
+    try { await signInWithEmailAndPassword(auth, email, clave) }
+    catch { setAviso('No pudimos ingresar. Revisa el correo, la contraseña y tu conexión.') }
+    finally { setOcupado(false) }
+  }
+  async function recuperar() {
+    if (!email) return setAviso('Escribe tu correo para enviarte el enlace.')
+    try { await sendPasswordResetEmail(auth, email); setAviso('Si la cuenta existe, recibirás un enlace.') }
+    catch { setAviso('No se pudo enviar el enlace.') }
+  }
+  return (
+    <main className="min-h-screen grid place-items-center p-4">
+      <form onSubmit={entrar} className="panel w-full max-w-sm grid gap-3">
+        <h1 className="text-2xl font-semibold">Taller de audio</h1>
+        <label>Correo<input className="campo" type="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>
+        <label>Contraseña<input className="campo" type="password" required value={clave} onChange={e => setClave(e.target.value)} /></label>
+        {aviso && <p role="alert" className="text-cyan-300 text-sm">{aviso}</p>}
+        <button className="boton" disabled={ocupado}>{ocupado ? 'Ingresando…' : 'Ingresar'}</button>
+        <button type="button" className="text-sm text-slate-400 underline" onClick={recuperar}>Olvidé mi contraseña</button>
+      </form>
+    </main>
+  )
+}
