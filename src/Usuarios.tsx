@@ -42,7 +42,7 @@ export default function Usuarios() {
           {Object.entries(ROLES).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
         <button className="boton" disabled={ocupado}>{ocupado ? 'Creando…' : 'Crear usuario'}</button>
       </form>
-      {aviso && <p role="status" className="text-cyan-300">{aviso}</p>}
+      {aviso && <p role="status" className="text-orange-300">{aviso}</p>}
       {!lista ? <p>Cargando…</p> : <div className="panel overflow-x-auto"><table className="w-full text-left">
         <thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acceso</th></tr></thead>
         <tbody>{lista.map(u => <tr key={u.id} className="border-t border-slate-700">

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where,
@@ -7,6 +7,7 @@ import { jsPDF } from 'jspdf'
 import { db } from './firebase'
 import { useSesion } from './auth'
 import { nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
+import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
 interface Cliente {
   id: string
@@ -27,7 +28,7 @@ interface Orden {
   falla: string
   tecnicoId: string | null
   tecnicoNombre: string | null
-  estado: string
+  estado: EstadoOrden
   prioridad: string
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
@@ -60,6 +61,10 @@ function tokensDe(texto: string) {
     .split(/\s+/).filter(palabra => palabra.length > 1))]
 }
 
+function normalizar(texto: string) {
+  return texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+}
+
 export default function Ordenes() {
   const navigate = useNavigate()
   const { user, perfil } = useSesion()
@@ -70,6 +75,8 @@ export default function Ordenes() {
   const [aviso, setAviso] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [ordenOcupada, setOrdenOcupada] = useState('')
+  const [busqueda, setBusqueda] = useState('')
+  const [filtroEstado, setFiltroEstado] = useState<'todas' | 'esperando_repuesto' | 'no_reparable' | 'listo' | 'entregado'>('todas')
 
   useEffect(() => onSnapshot(collection(db, 'customers'),
     snapshot => setClientes(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Cliente))),
@@ -217,21 +224,24 @@ export default function Ordenes() {
     setAviso('')
     const ordenRef = doc(db, 'repairOrders', orden.id)
     const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
+    const alertaRef = doc(db, 'adminNotifications', historialRef.id)
     try {
       await runTransaction(db, async transaction => {
         const snapshot = await transaction.get(ordenRef)
-        if (!snapshot.exists() || snapshot.data().estado !== 'listo') {
-          throw new Error('La orden debe estar lista antes de registrar su entrega.')
+        if (!snapshot.exists() || !['listo', 'no_reparable'].includes(snapshot.data().estado)) {
+          throw new Error('La orden debe estar lista o marcada como no reparable para registrar su devolución.')
         }
+        const actual = snapshot.data()
+        const estadoAnterior = actual.estado as EstadoOrden
         const ahora = serverTimestamp()
-        const codigoSeguimiento = snapshot.data().codigoSeguimiento as string | undefined
+        const codigoSeguimiento = actual.codigoSeguimiento as string | undefined
         transaction.update(ordenRef, {
           estado: 'entregado',
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
         })
         transaction.set(historialRef, {
-          estadoAnterior: 'listo',
+          estadoAnterior,
           estadoNuevo: 'entregado',
           usuarioId: user.uid,
           usuarioNombre: perfil.nombre,
@@ -241,11 +251,26 @@ export default function Ordenes() {
         if (codigoSeguimiento) {
           transaction.set(doc(db, 'publicOrderStatus', codigoSeguimiento), {
             orderId: orden.id,
-            numero: snapshot.data().numero,
-            equipo: snapshot.data().equipo,
+            numero: actual.numero,
+            equipo: actual.equipo,
             estado: 'entregado',
-            fechaEstimada: snapshot.data().fechaEstimada ?? null,
+            fechaEstimada: actual.fechaEstimada ?? null,
             actualizadoEn: ahora,
+          })
+        }
+        if (perfil.rol === 'recepcion') {
+          transaction.set(alertaRef, {
+            orderId: orden.id,
+            numero: actual.numero,
+            equipo: actual.equipo,
+            estadoAnterior,
+            estadoNuevo: 'entregado',
+            tipo: 'estado',
+            detalle: 'Devolución registrada por recepción.',
+            usuarioNombre: perfil.nombre,
+            creadoEn: ahora,
+            leida: false,
+            atendida: false,
           })
         }
       })
@@ -260,11 +285,29 @@ export default function Ordenes() {
     }
   }
 
+  const ordenesFiltradas = useMemo(() => (ordenes ?? []).filter(orden => {
+    const texto = normalizar(busqueda)
+    const coincideBusqueda = !texto || [
+      orden.numero,
+      orden.clienteNombre,
+      orden.clienteTelefono,
+      orden.equipo,
+      orden.falla,
+      orden.tecnicoNombre ?? '',
+    ].some(valor => normalizar(valor).includes(texto))
+    return coincideBusqueda && (filtroEstado === 'todas' || orden.estado === filtroEstado)
+  }), [ordenes, busqueda, filtroEstado])
+
+  const cantidadRepuestos = (ordenes ?? []).filter(orden => orden.estado === 'esperando_repuesto').length
+  const cantidadNoReparables = (ordenes ?? []).filter(orden => orden.estado === 'no_reparable').length
+  const cantidadListas = (ordenes ?? []).filter(orden => orden.estado === 'listo').length
+
   return (
     <section className="grid gap-5">
       <div>
-        <h1 className="text-2xl font-semibold">Órdenes de reparación</h1>
-        <p className="mt-1 text-sm text-slate-400">Recibe equipos, registra la falla y genera el comprobante.</p>
+        <p className="eyebrow">Control del taller</p>
+        <h1 className="mt-2 text-3xl font-bold">Órdenes de reparación</h1>
+        <p className="mt-1 text-sm text-stone-400">Un tablero vivo para seguir cada equipo desde la recepción hasta su devolución.</p>
       </div>
 
       <form onSubmit={crearOrden} className="panel grid gap-3 md:grid-cols-2">
@@ -309,45 +352,86 @@ export default function Ordenes() {
         </div>
       </form>
 
-      {aviso && <p role="status" className="text-cyan-300">{aviso}</p>}
+      {aviso && <p role="status" className="text-orange-300">{aviso}</p>}
 
-      <div className="panel overflow-x-auto">
-        <h2 className="mb-3 text-lg font-semibold">Órdenes recibidas</h2>
-        {ordenes === null ? <p>Cargando órdenes…</p> : ordenes.length === 0
-          ? <p className="text-slate-400">Aún no hay órdenes de reparación.</p>
-          : <table className="w-full text-left">
-            <thead><tr className="text-slate-400">
-              <th className="py-2">Número</th><th>Cliente</th><th>Equipo</th><th>Estado</th><th>Técnico</th><th>Fecha</th><th>Acciones</th>
-            </tr></thead>
-            <tbody>{ordenes.map(orden =>
-              <tr key={orden.id} className="border-t border-slate-700">
-                <td className="py-2 font-medium">{orden.numero}</td>
-                <td>{orden.clienteNombre}</td>
-                <td>{orden.equipo}</td>
-                <td>{orden.estado}</td>
-                <td>
-                  {tecnicos === null ? 'Cargando…' : <select className="campo min-w-40" aria-label={`Técnico para ${orden.numero}`}
-                    disabled={ordenOcupada === orden.id}
-                    value={orden.tecnicoId ?? ''}
-                    onChange={e => asignarTecnico(orden, e.target.value)}>
-                    <option value="">Sin asignar</option>
-                    {tecnicos.map(tecnico =>
-                      <option key={tecnico.id} value={tecnico.id} disabled={!tecnico.activo && tecnico.id !== orden.tecnicoId}>
-                        {tecnico.nombre}{tecnico.activo ? '' : ' (inactivo)'}
-                      </option>)}
-                  </select>}
-                </td>
-                <td>{fechaTexto(orden.creadoEn)}</td>
-                <td className="py-2">
-                  <div className="grid justify-items-start gap-2">
-                    <Link className="text-cyan-300 underline" to={`/ordenes/${orden.id}/comprobante`}>Comprobante</Link>
-                    {orden.estado === 'listo' && <button className="text-cyan-300 underline" disabled={ordenOcupada === orden.id}
-                      onClick={() => marcarEntregada(orden)}>Marcar entregada</button>}
-                  </div>
-                </td>
-              </tr>)}
-            </tbody>
-          </table>}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="panel"><p className="eyebrow">Listas para entrega</p><p className="mt-2 text-2xl font-bold">{cantidadListas}</p></div>
+        <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Repuestos por conseguir</p><p className="mt-2 text-2xl font-bold">{cantidadRepuestos}</p></div>
+        <div className="panel border-red-500/30"><p className="eyebrow text-red-300">No reparables</p><p className="mt-2 text-2xl font-bold">{cantidadNoReparables}</p></div>
+      </div>
+
+      <div className="panel grid gap-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="eyebrow">Vista en tiempo real</p>
+            <h2 className="mt-1 text-xl font-semibold">Órdenes recibidas</h2>
+          </div>
+          <span className="badge badge--muted">{ordenesFiltradas.length} resultados</span>
+        </div>
+        <div className="grid gap-3 md:grid-cols-[minmax(15rem,1fr)_auto]">
+          <input className="campo mt-0" type="search" value={busqueda}
+            onChange={evento => setBusqueda(evento.target.value)}
+            placeholder="Buscar recibo, cliente, técnico, equipo o falla" aria-label="Buscar órdenes" />
+          <div className="flex flex-wrap gap-2" aria-label="Filtrar por estado">
+            {([
+              ['todas', 'Todas'],
+              ['esperando_repuesto', 'Repuesto'],
+              ['no_reparable', 'No reparables'],
+              ['listo', 'Listas'],
+              ['entregado', 'Entregadas'],
+            ] as const).map(([estado, texto]) => (
+              <button key={estado} type="button" className="boton--filtro"
+                aria-pressed={filtroEstado === estado} onClick={() => setFiltroEstado(estado)}>
+                {texto}
+              </button>
+            ))}
+          </div>
+        </div>
+        {ordenes === null ? <p className="text-stone-400">Cargando órdenes…</p> : ordenes.length === 0
+          ? <p className="text-stone-400">Aún no hay órdenes de reparación.</p>
+          : ordenesFiltradas.length === 0
+            ? <p className="text-stone-400">No hay órdenes que coincidan con la búsqueda o el filtro.</p>
+            : <div className="table-shell">
+              <table className="table-modern">
+                <thead><tr>
+                  <th>Número</th><th>Cliente</th><th>Equipo</th><th>Estado</th><th>Técnico</th><th>Fecha</th><th>Acciones</th>
+                </tr></thead>
+                <tbody>{ordenesFiltradas.map(orden =>
+                  <tr key={orden.id} className={orden.estado === 'esperando_repuesto'
+                    ? 'fila-repuesto'
+                    : orden.estado === 'no_reparable' ? 'fila-no-reparable' : ''}>
+                    <td className="font-semibold">{orden.numero}</td>
+                    <td>{orden.clienteNombre}</td>
+                    <td>{orden.equipo}</td>
+                    <td><span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></td>
+                    <td>
+                      {tecnicos === null ? 'Cargando…' : <select className="campo min-w-40" aria-label={`Técnico para ${orden.numero}`}
+                        disabled={ordenOcupada === orden.id}
+                        value={orden.tecnicoId ?? ''}
+                        onChange={evento => asignarTecnico(orden, evento.target.value)}>
+                        <option value="">Sin asignar</option>
+                        {tecnicos.map(tecnico =>
+                          <option key={tecnico.id} value={tecnico.id} disabled={!tecnico.activo && tecnico.id !== orden.tecnicoId}>
+                            {tecnico.nombre}{tecnico.activo ? '' : ' (inactivo)'}
+                          </option>)}
+                      </select>}
+                    </td>
+                    <td>{fechaTexto(orden.creadoEn)}</td>
+                    <td>
+                      <div className="grid justify-items-start gap-2">
+                        <Link className="text-orange-300 underline" to={`/ordenes/${orden.id}/comprobante`}>Comprobante</Link>
+                        {(orden.estado === 'listo' || orden.estado === 'no_reparable') && (
+                          <button className="text-left text-sm text-orange-300 underline" disabled={ordenOcupada === orden.id}
+                            onClick={() => void marcarEntregada(orden)}>
+                            {orden.estado === 'no_reparable' ? 'Registrar devolución' : 'Marcar entregada'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </div>}
       </div>
     </section>
   )
@@ -362,7 +446,7 @@ function construirPdf(orden: Orden, urlSeguimiento: string) {
 
   pdf.setFont('helvetica', 'bold')
   pdf.setFontSize(18)
-  pdf.text('Taller de audio', ancho / 2, y, { align: 'center' })
+  pdf.text('Técnicos Pereira', ancho / 2, y, { align: 'center' })
   y += 8
   pdf.setFont('helvetica', 'normal')
   pdf.setFontSize(11)
@@ -520,7 +604,7 @@ export function Comprobante() {
       <div className="no-print flex flex-wrap gap-3">
         <Link className="boton" to="/ordenes">Volver a órdenes</Link>
         <button className="boton" onClick={() => window.print()}>Imprimir</button>
-        <button className="rounded border border-cyan-400 px-4 py-2 text-cyan-200" onClick={descargarPdf}>Descargar PDF</button>
+        <button className="boton-secundario" onClick={descargarPdf}>Descargar PDF</button>
         <button className="rounded border border-emerald-700 px-4 py-2 text-emerald-300"
           disabled={!orden.codigoSeguimiento} onClick={enviarPorWhatsApp}>
           Enviar por WhatsApp
@@ -535,18 +619,18 @@ export function Comprobante() {
         </div>
         : <div className="no-print panel grid gap-2">
           <p><strong>Código privado de seguimiento:</strong> <span className="font-mono break-all">{orden.codigoSeguimiento}</span></p>
-          <a className="text-cyan-300 underline" href={urlSeguimiento()} target="_blank" rel="noreferrer">Abrir consulta pública</a>
+          <a className="text-orange-300 underline" href={urlSeguimiento()} target="_blank" rel="noreferrer">Abrir consulta pública</a>
         </div>}
-      {aviso && <p role="status" className="no-print text-cyan-300">{aviso}</p>}
+      {aviso && <p role="status" className="no-print text-orange-300">{aviso}</p>}
       <article id="comprobante" className="panel grid gap-5">
         <header className="border-b border-slate-600 pb-4 text-center">
-          <h1 className="text-2xl font-bold">Taller de audio</h1>
+          <h1 className="text-2xl font-bold">Técnicos Pereira</h1>
           <p className="mt-1 text-slate-400">Comprobante de recepción de equipo</p>
           <p className="mt-3 text-xl font-semibold">{orden.numero}</p>
         </header>
         <div className="grid gap-3 sm:grid-cols-2">
           <p><strong>Fecha de recepción:</strong><br />{fechaTexto(orden.creadoEn)}</p>
-          <p><strong>Estado:</strong><br />{orden.estado}</p>
+          <p><strong>Estado:</strong><br /><span className={`badge mt-2 ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></p>
           <p><strong>Cliente:</strong><br />{orden.clienteNombre}</p>
           <p><strong>ID de cliente:</strong><br />CLI-{orden.clienteId.toUpperCase()}</p>
           <p><strong>Teléfono:</strong><br />{orden.clienteTelefono}</p>

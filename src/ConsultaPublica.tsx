@@ -2,24 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { doc, getDoc, Timestamp } from 'firebase/firestore'
 import { useSearchParams } from 'react-router-dom'
 import { db } from './firebase'
-
-type Estado = 'recibido' | 'diagnostico' | 'reparacion' | 'esperando_repuesto' | 'listo' | 'entregado'
+import FlujoOrden from './FlujoOrden'
+import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
 interface Seguimiento {
   numero: string
   equipo: string
-  estado: Estado
+  estado: EstadoOrden
   fechaEstimada: Timestamp | null
   actualizadoEn: Timestamp
-}
-
-const etiquetasEstado: Record<Estado, string> = {
-  recibido: 'Recibido',
-  diagnostico: 'En diagnóstico',
-  reparacion: 'En reparación',
-  esperando_repuesto: 'Esperando repuesto',
-  listo: 'Listo para recoger',
-  entregado: 'Entregado',
 }
 
 function fechaTexto(fecha: Timestamp | null) {
@@ -74,9 +65,9 @@ export default function ConsultaPublica() {
   return (
     <main className="mx-auto grid min-h-screen max-w-xl content-center gap-5 p-4">
       <header>
-        <p className="text-sm uppercase tracking-wide text-cyan-300">Taller de audio</p>
-        <h1 className="mt-2 text-3xl font-semibold">Consulta tu reparación</h1>
-        <p className="mt-2 text-slate-400">Ingresa el código privado que aparece en el comprobante. No necesitas crear una cuenta.</p>
+        <p className="eyebrow">Técnicos Pereira</p>
+        <h1 className="mt-2 text-3xl font-bold">Consulta tu reparación</h1>
+        <p className="mt-2 text-stone-400">Ingresa el código privado que aparece en el comprobante. No necesitas crear una cuenta.</p>
       </header>
 
       <form onSubmit={enviar} className="panel grid gap-3">
@@ -94,23 +85,26 @@ export default function ConsultaPublica() {
 
       {seguimiento && <section className="panel grid gap-4" aria-live="polite">
         <div>
-          <p className="text-sm text-slate-400">Recibo {seguimiento.numero}</p>
+          <p className="text-sm text-stone-400">Recibo {seguimiento.numero}</p>
           <h2 className="mt-1 text-xl font-semibold">{seguimiento.equipo}</h2>
         </div>
-        <p className="rounded border border-cyan-700 px-4 py-3 text-lg text-cyan-200">
-          Estado: <strong>{etiquetasEstado[seguimiento.estado]}</strong>
-        </p>
+        <p><span className={`badge ${CLASES_ESTADO[seguimiento.estado]}`}>{ETIQUETAS_ESTADO[seguimiento.estado]}</span></p>
+        <FlujoOrden estado={seguimiento.estado} />
         <p>
           {seguimiento.estado === 'listo'
             ? 'Tu equipo está listo para recoger.'
             : seguimiento.estado === 'entregado'
               ? 'Este equipo ya fue entregado.'
-              : 'El taller sigue trabajando en tu equipo. Consulta de nuevo más tarde.'}
+              : seguimiento.estado === 'no_reparable'
+                ? 'El técnico determinó que no hay una reparación viable. Comunícate con el taller para coordinar la devolución.'
+                : seguimiento.estado === 'esperando_repuesto'
+                  ? 'El taller está gestionando un repuesto necesario para continuar con la reparación.'
+                  : 'El taller sigue trabajando en tu equipo. Consulta de nuevo más tarde.'}
         </p>
-        {seguimiento.fechaEstimada && <p className="text-sm text-slate-400">Fecha estimada: {fechaTexto(seguimiento.fechaEstimada)}</p>}
+        {seguimiento.fechaEstimada && <p className="text-sm text-stone-400">Fecha estimada: {fechaTexto(seguimiento.fechaEstimada)}</p>}
       </section>}
 
-      <p className="text-xs text-slate-500">Por seguridad, esta consulta solo muestra el equipo y su estado; no muestra datos de contacto ni notas del taller.</p>
+      <p className="text-xs text-stone-500">Por seguridad, esta consulta solo muestra el equipo y su estado; no muestra datos de contacto ni notas del taller.</p>
     </main>
   )
 }

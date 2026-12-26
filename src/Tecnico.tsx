@@ -5,8 +5,10 @@ import {
 import { db } from './firebase'
 import { useSesion } from './auth'
 import { codigoCliente, numeroWhatsApp } from './formatos'
+import FlujoOrden from './FlujoOrden'
+import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
-type Estado = 'recibido' | 'diagnostico' | 'reparacion' | 'esperando_repuesto' | 'listo' | 'entregado'
+type Estado = EstadoOrden
 
 interface Orden {
   id: string
@@ -57,31 +59,26 @@ interface Evento {
   creadoEn: Timestamp | Date
 }
 
-const etiquetasEstado: Record<Estado, string> = {
-  recibido: 'Recibido',
-  diagnostico: 'En diagnóstico',
-  reparacion: 'En reparación',
-  esperando_repuesto: 'Esperando repuesto',
-  listo: 'Listo para entrega',
-  entregado: 'Entregado',
-}
-
 const accionesPorEstado: Record<Estado, { estado: Estado; texto: string }[]> = {
   recibido: [{ estado: 'diagnostico', texto: 'Iniciar diagnóstico' }],
   diagnostico: [
     { estado: 'reparacion', texto: 'Iniciar reparación' },
-    { estado: 'esperando_repuesto', texto: 'Esperar repuesto' },
+    { estado: 'esperando_repuesto', texto: 'Solicitar repuesto' },
     { estado: 'listo', texto: 'Marcar listo' },
+    { estado: 'no_reparable', texto: 'Marcar no reparable' },
   ],
   reparacion: [
-    { estado: 'esperando_repuesto', texto: 'Esperar repuesto' },
+    { estado: 'esperando_repuesto', texto: 'Solicitar repuesto' },
     { estado: 'listo', texto: 'Marcar listo' },
+    { estado: 'no_reparable', texto: 'Marcar no reparable' },
   ],
   esperando_repuesto: [
     { estado: 'reparacion', texto: 'Continuar reparación' },
     { estado: 'listo', texto: 'Marcar listo' },
+    { estado: 'no_reparable', texto: 'Marcar no reparable' },
   ],
   listo: [],
+  no_reparable: [],
   entregado: [],
 }
 
@@ -118,14 +115,14 @@ function HistorialOrden({ id }: { id: string }) {
 
   return (
     <details className="border-t border-slate-700 pt-3">
-      <summary className="cursor-pointer text-sm font-medium text-cyan-300">Historial</summary>
+      <summary className="cursor-pointer text-sm font-medium text-orange-300">Historial</summary>
       {aviso && <p role="status" className="mt-2 text-sm text-amber-300">{aviso}</p>}
       {eventos === null ? <p className="mt-2 text-sm text-slate-400">Cargando historial…</p>
         : eventos.length === 0 ? <p className="mt-2 text-sm text-slate-400">Sin movimientos.</p>
           : <ol className="mt-3 grid gap-3">
             {eventos.map(evento =>
               <li key={evento.id} className="border-l-2 border-slate-600 pl-3 text-sm">
-                <p className="font-medium">{evento.estadoAnterior ? `${etiquetasEstado[evento.estadoAnterior]} → ` : ''}{etiquetasEstado[evento.estadoNuevo]}</p>
+                <p className="font-medium">{evento.estadoAnterior ? `${ETIQUETAS_ESTADO[evento.estadoAnterior]} → ` : ''}{ETIQUETAS_ESTADO[evento.estadoNuevo]}</p>
                 <p className="text-slate-400">{fechaHoraTexto(evento.creadoEn)} · {evento.usuarioNombre}</p>
                 {evento.comentario && <p className="mt-1">{evento.comentario}</p>}
               </li>)}
@@ -151,6 +148,7 @@ function TarjetaOrden({
   const archivado = registro?.archivado === true
   const telefono = orden.clienteTelefono.replace(/[^\d+]/g, '')
   const telefonoWA = numeroWhatsApp(orden.clienteTelefono)
+  const requiereDetalle = (estado: Estado) => estado === 'esperando_repuesto' || estado === 'no_reparable'
 
   useEffect(() => setNota(registro?.nota ?? ''), [registro?.nota])
 
@@ -162,7 +160,7 @@ function TarjetaOrden({
           <p className="text-sm text-slate-400">{orden.clienteNombre} · {orden.clienteTelefono}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="rounded border border-cyan-700 px-3 py-1 text-cyan-200">{etiquetasEstado[orden.estado]}</span>
+          <span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span>
           <span className="text-slate-400">{archivado ? 'Archivada' : 'Ver detalles'}</span>
         </div>
       </summary>
@@ -172,13 +170,15 @@ function TarjetaOrden({
           <h3 className="font-medium">Contacto del cliente</h3>
           <p>{orden.clienteNombre} · {codigoCliente(orden.clienteId ?? '')}</p>
           <p>{orden.clienteTelefono}</p>
-          {orden.clienteCorreo && <p><a className="text-cyan-300 underline" href={`mailto:${orden.clienteCorreo}`}>{orden.clienteCorreo}</a></p>}
+          {orden.clienteCorreo && <p><a className="text-orange-300 underline" href={`mailto:${orden.clienteCorreo}`}>{orden.clienteCorreo}</a></p>}
           <div className="flex flex-wrap gap-2">
             <a className="rounded border border-slate-500 px-3 py-2 text-sm" href={`tel:${telefono}`}>Llamar</a>
             {telefonoWA && <a className="rounded border border-emerald-700 px-3 py-2 text-sm text-emerald-300"
               href={`https://wa.me/${telefonoWA}`} target="_blank" rel="noreferrer">WhatsApp</a>}
           </div>
         </section>
+
+        <FlujoOrden estado={orden.estado} />
 
         <div className="grid gap-3 sm:grid-cols-2">
           <p><strong>Falla reportada:</strong><br />{orden.falla}</p>
@@ -189,13 +189,18 @@ function TarjetaOrden({
         </div>
 
         {editable && acciones.length > 0 && <div className="grid gap-3 border-t border-slate-700 pt-3">
-          <label>Comentario del trabajo (opcional)
+          <label>{acciones.some(accion => requiereDetalle(accion.estado))
+            ? 'Detalle de trabajo o repuesto (requerido para solicitar o marcar no reparable)'
+            : 'Comentario del trabajo (opcional)'}
             <textarea className="campo min-h-20" maxLength={500} value={comentario}
-              onChange={e => setComentario(e.target.value)} placeholder="Agrega un detalle para el historial" />
+              onChange={e => setComentario(e.target.value)}
+              placeholder="Describe el repuesto que hace falta o por qué no es reparable" />
           </label>
           <div className="flex flex-wrap gap-2">
             {acciones.map(accion =>
-              <button key={accion.estado} className="boton" disabled={ocupado}
+              <button key={accion.estado}
+                className={`boton${accion.estado === 'no_reparable' ? ' boton--peligro' : accion.estado === 'esperando_repuesto' ? ' boton--aviso' : ''}`}
+                disabled={ocupado || (requiereDetalle(accion.estado) && !comentario.trim())}
                 onClick={() => onCambiarEstado(orden, accion.estado, comentario)}>
                 {ocupado ? 'Guardando…' : accion.texto}
               </button>)}
@@ -203,8 +208,9 @@ function TarjetaOrden({
         </div>}
 
         {orden.estado === 'listo' && <p className="text-sm text-emerald-300">La recepción registrará la entrega al cliente.</p>}
+        {orden.estado === 'no_reparable' && <p className="alerta alerta--roja text-sm">La orden queda pendiente de devolución por recepción.</p>}
         <details className="border-t border-slate-700 pt-3">
-          <summary className="cursor-pointer font-medium text-cyan-300">
+          <summary className="cursor-pointer font-medium text-orange-300">
             Notas personales{nota ? ' · Nota guardada' : ''} <span className="text-sm text-slate-400">(solo tú las ves)</span>
           </summary>
           <div className="mt-3 grid gap-3">
@@ -244,7 +250,7 @@ export default function Tecnico() {
   const [avisoAccion, setAvisoAccion] = useState('')
   const [ordenOcupada, setOrdenOcupada] = useState('')
   const [busqueda, setBusqueda] = useState('')
-  const [pestana, setPestana] = useState<'asignadas' | 'entregadas' | 'archivo'>('asignadas')
+  const [pestana, setPestana] = useState<'asignadas' | 'repuestos' | 'no_reparables' | 'entregadas' | 'archivo'>('asignadas')
 
   useEffect(() => {
     if (!user) {
@@ -296,7 +302,10 @@ export default function Tecnico() {
     return [...asignadas, ...archivoGuardado].filter(orden => {
       const estaArchivada = registros?.[orden.id]?.archivado === true
       const entregada = orden.estado === 'entregado'
-      if (pestana === 'asignadas' && (estaArchivada || entregada)) return false
+      if (pestana === 'asignadas' && (estaArchivada || entregada
+        || orden.estado === 'no_reparable' || orden.estado === 'esperando_repuesto')) return false
+      if (pestana === 'repuestos' && (estaArchivada || orden.estado !== 'esperando_repuesto')) return false
+      if (pestana === 'no_reparables' && (estaArchivada || orden.estado !== 'no_reparable')) return false
       if (pestana === 'entregadas' && (estaArchivada || !entregada)) return false
       if (pestana === 'archivo' && !estaArchivada) return false
       if (!termino) return true
@@ -316,7 +325,12 @@ export default function Tecnico() {
   const idsAsignados = new Set((ordenes ?? []).map(orden => orden.id))
   const cantidadArchivadas = Object.values(registros ?? {}).filter(registro => registro.archivado).length
   const cantidadAsignadas = (ordenes ?? []).filter(orden =>
-    orden.estado !== 'entregado' && !registros?.[orden.id]?.archivado).length
+    orden.estado !== 'entregado' && orden.estado !== 'no_reparable'
+    && orden.estado !== 'esperando_repuesto' && !registros?.[orden.id]?.archivado).length
+  const cantidadRepuestos = (ordenes ?? []).filter(orden =>
+    orden.estado === 'esperando_repuesto' && !registros?.[orden.id]?.archivado).length
+  const cantidadNoReparables = (ordenes ?? []).filter(orden =>
+    orden.estado === 'no_reparable' && !registros?.[orden.id]?.archivado).length
   const cantidadEntregadas = (ordenes ?? []).filter(orden =>
     orden.estado === 'entregado' && !registros?.[orden.id]?.archivado).length
 
@@ -325,10 +339,17 @@ export default function Tecnico() {
       setAvisoAccion('La sesión no está disponible. Vuelve a iniciar sesión.')
       return
     }
+    if ((estadoNuevo === 'esperando_repuesto' || estadoNuevo === 'no_reparable') && !comentario.trim()) {
+      setAvisoAccion(estadoNuevo === 'esperando_repuesto'
+        ? 'Describe el repuesto que hace falta antes de enviar la solicitud.'
+        : 'Explica por qué el equipo no tiene una reparación viable.')
+      return
+    }
     setOrdenOcupada(orden.id)
     setAvisoAccion('')
     const ordenRef = doc(db, 'repairOrders', orden.id)
     const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
+    const alertaRef = doc(db, 'adminNotifications', historialRef.id)
     try {
       await runTransaction(db, async transaction => {
         const snapshot = await transaction.get(ordenRef)
@@ -364,8 +385,23 @@ export default function Tecnico() {
             actualizadoEn: ahora,
           })
         }
+        transaction.set(alertaRef, {
+          orderId: orden.id,
+          numero: actual.numero,
+          equipo: actual.equipo,
+          estadoAnterior,
+          estadoNuevo,
+          tipo: estadoNuevo === 'esperando_repuesto'
+            ? 'repuesto'
+            : estadoNuevo === 'no_reparable' ? 'no_reparable' : 'estado',
+          detalle: comentario.trim(),
+          usuarioNombre: perfil.nombre,
+          creadoEn: ahora,
+          leida: false,
+          atendida: false,
+        })
       })
-      setAvisoAccion(`La orden ${orden.numero} ahora está: ${etiquetasEstado[estadoNuevo]}.`)
+      setAvisoAccion(`La orden ${orden.numero} ahora está: ${ETIQUETAS_ESTADO[estadoNuevo]}.`)
     } catch (error) {
       console.error(`No se pudo actualizar la orden ${orden.numero}.`, error)
       setAvisoAccion(error instanceof Error && error.message.startsWith('La orden')
@@ -420,13 +456,17 @@ export default function Tecnico() {
     <section className="grid gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Mi espacio de trabajo</h1>
-          <p className="mt-1 text-sm text-slate-400">Hola, {perfil?.nombre}. Busca y organiza tus órdenes asignadas.</p>
+          <p className="eyebrow">Estación técnica</p>
+          <h1 className="mt-2 text-3xl font-bold">Mi espacio de trabajo</h1>
+          <p className="mt-1 text-sm text-stone-400">Hola, {perfil?.nombre}. Actualiza el flujo y deja alertas claras para recepción.</p>
         </div>
-        <div className="flex gap-3 text-sm">
-          <span className="rounded border border-slate-700 px-3 py-2">Por gestionar: {cantidadAsignadas}</span>
-          <span className="rounded border border-slate-700 px-3 py-2">Archivadas: {cantidadArchivadas}</span>
-        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="panel"><p className="eyebrow">En proceso</p><p className="mt-2 text-2xl font-bold">{cantidadAsignadas}</p></div>
+        <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Repuestos</p><p className="mt-2 text-2xl font-bold">{cantidadRepuestos}</p></div>
+        <div className="panel border-red-500/30"><p className="eyebrow text-red-300">No reparables</p><p className="mt-2 text-2xl font-bold">{cantidadNoReparables}</p></div>
+        <div className="panel"><p className="eyebrow">Archivo personal</p><p className="mt-2 text-2xl font-bold">{cantidadArchivadas}</p></div>
       </div>
 
       <label>Buscar en tus órdenes y archivo
@@ -437,19 +477,22 @@ export default function Tecnico() {
 
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Órdenes del técnico">
         <button role="tab" aria-selected={pestana === 'asignadas'}
-          className={pestana === 'asignadas' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
-          onClick={() => setPestana('asignadas')}>Mis órdenes ({cantidadAsignadas})</button>
+          className="boton--filtro" onClick={() => setPestana('asignadas')}>En proceso ({cantidadAsignadas})</button>
+        <button role="tab" aria-selected={pestana === 'repuestos'}
+          className="boton--filtro" onClick={() => setPestana('repuestos')}>Repuestos ({cantidadRepuestos})</button>
+        <button role="tab" aria-selected={pestana === 'no_reparables'}
+          className="boton--filtro" onClick={() => setPestana('no_reparables')}>No reparables ({cantidadNoReparables})</button>
         <button role="tab" aria-selected={pestana === 'entregadas'}
-          className={pestana === 'entregadas' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
+          className="boton--filtro"
           onClick={() => setPestana('entregadas')}>Entregadas ({cantidadEntregadas})</button>
         <button role="tab" aria-selected={pestana === 'archivo'}
-          className={pestana === 'archivo' ? 'boton' : 'rounded border border-slate-600 px-4 py-2'}
+          className="boton--filtro"
           onClick={() => setPestana('archivo')}>Archivo personal ({cantidadArchivadas})</button>
       </div>
 
       {avisoOrdenes && <p role="alert" className="text-amber-300">{avisoOrdenes}</p>}
       {avisoRegistros && <p role="alert" className="text-amber-300">{avisoRegistros}</p>}
-      {avisoAccion && <p role="status" className="text-cyan-300">{avisoAccion}</p>}
+      {avisoAccion && <p role="status" className="text-orange-300">{avisoAccion}</p>}
 
       {ordenes === null || registros === null ? <p>Cargando tus órdenes y datos personales…</p>
         : ordenesVisibles.length === 0
@@ -458,6 +501,10 @@ export default function Tecnico() {
               ? 'No se encontraron órdenes para esa búsqueda en esta pestaña.'
               : pestana === 'archivo'
                 ? 'Tu archivo personal está vacío. Puedes archivar una orden desde la pestaña Entregadas.'
+                : pestana === 'repuestos'
+                  ? 'No tienes solicitudes de repuestos pendientes.'
+                  : pestana === 'no_reparables'
+                    ? 'No tienes equipos marcados como no reparables.'
                 : pestana === 'entregadas'
                   ? 'No tienes órdenes entregadas pendientes de archivar.'
                   : 'No tienes órdenes activas asignadas por ahora.'}

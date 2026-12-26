@@ -12,13 +12,52 @@ service cloud.firestore {
     function esTecnico() { return activo() && perfil().rol == 'tecnico'; }
     function gestionaTaller() { return esAdmin() || esRecepcion(); }
     function estadosOrden() {
-      return ['recibido','diagnostico','reparacion','esperando_repuesto','listo','entregado'];
+      return ['recibido','diagnostico','reparacion','esperando_repuesto','listo','no_reparable','entregado'];
     }
     function transicionTecnica(anterior, nuevo) {
       return (anterior == 'recibido' && nuevo == 'diagnostico')
-        || (anterior == 'diagnostico' && nuevo in ['reparacion','esperando_repuesto','listo'])
-        || (anterior == 'reparacion' && nuevo in ['esperando_repuesto','listo'])
-        || (anterior == 'esperando_repuesto' && nuevo in ['reparacion','listo']);
+        || (anterior == 'diagnostico' && nuevo in ['reparacion','esperando_repuesto','listo','no_reparable'])
+        || (anterior == 'reparacion' && nuevo in ['esperando_repuesto','listo','no_reparable'])
+        || (anterior == 'esperando_repuesto' && nuevo in ['reparacion','listo','no_reparable']);
+    }
+    function alertaAdminSincronizada(alertaId, orderId, anterior, nuevo) {
+      return existsAfter(/databases/$(db)/documents/adminNotifications/$(alertaId))
+        && getAfter(/databases/$(db)/documents/adminNotifications/$(alertaId)).data.orderId == orderId
+        && getAfter(/databases/$(db)/documents/adminNotifications/$(alertaId)).data.estadoAnterior == anterior
+        && getAfter(/databases/$(db)/documents/adminNotifications/$(alertaId)).data.estadoNuevo == nuevo;
+    }
+    function alertaAdminValida(d) {
+      return d.keys().hasOnly([
+          'orderId','numero','equipo','estadoAnterior','estadoNuevo','tipo','detalle',
+          'usuarioNombre','creadoEn','leida','atendida'
+        ])
+        && d.orderId is string
+        && d.numero is string
+        && d.equipo is string
+        && d.estadoAnterior in estadosOrden()
+        && d.estadoNuevo in estadosOrden()
+        && d.estadoAnterior != d.estadoNuevo
+        && d.tipo in ['estado','repuesto','no_reparable']
+        && d.detalle is string && d.detalle.size() <= 500
+        && d.usuarioNombre == perfil().nombre
+        && d.creadoEn == request.time
+        && d.leida == false && d.atendida == false
+        && existsAfter(/databases/$(db)/documents/repairOrders/$(d.orderId))
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.estado == d.estadoNuevo
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.numero == d.numero
+        && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.equipo == d.equipo
+        && (
+          (d.estadoNuevo == 'esperando_repuesto' && d.tipo == 'repuesto' && d.detalle.size() > 0)
+          || (d.estadoNuevo == 'no_reparable' && d.tipo == 'no_reparable' && d.detalle.size() > 0)
+          || (d.estadoNuevo != 'esperando_repuesto'
+            && d.estadoNuevo != 'no_reparable' && d.tipo == 'estado')
+        )
+        && (
+          (esTecnico()
+            && getAfter(/databases/$(db)/documents/repairOrders/$(d.orderId)).data.tecnicoId == request.auth.uid)
+          || (esRecepcion() && d.estadoAnterior in ['listo','no_reparable']
+            && d.estadoNuevo == 'entregado' && d.tipo == 'estado')
+        );
     }
     function codigoSeguimientoValido(codigo) {
       return codigo is string && codigo.matches('^[A-F0-9]{32}$');
@@ -198,16 +237,19 @@ service cloud.firestore {
         && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'recibido';
       allow update: if (gestionaTaller() && asignacionValida())
         || (gestionaTaller()
-          && resource.data.estado == 'listo'
+          && resource.data.estado in ['listo','no_reparable']
           && request.resource.data.estado == 'entregado'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','actualizadoEn','ultimaHistoriaId'])
           && request.resource.data.actualizadoEn == request.time
           && request.resource.data.ultimaHistoriaId is string
           && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId))
-          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == 'listo'
+          && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == resource.data.estado
           && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'entregado'
           && (!resource.data.keys().hasAny(['codigoSeguimiento'])
-            || estadoPublicoSincronizado(request.resource.data, orderId)))
+            || estadoPublicoSincronizado(request.resource.data, orderId))
+          && (esAdmin()
+            || alertaAdminSincronizada(
+              request.resource.data.ultimaHistoriaId, orderId, resource.data.estado, 'entregado')))
         || (esTecnico()
           && resource.data.tecnicoId == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','actualizadoEn','ultimaHistoriaId'])
@@ -217,6 +259,8 @@ service cloud.firestore {
           && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId))
           && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == resource.data.estado
           && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == request.resource.data.estado
+          && alertaAdminSincronizada(
+            request.resource.data.ultimaHistoriaId, orderId, resource.data.estado, request.resource.data.estado)
           && (!resource.data.keys().hasAny(['codigoSeguimiento'])
             || estadoPublicoSincronizado(request.resource.data, orderId)))
         || (gestionaTaller()
@@ -243,11 +287,14 @@ service cloud.firestore {
               && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == request.resource.data.estadoNuevo
               && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId)
             || (gestionaTaller()
-              && request.resource.data.estadoAnterior == 'listo'
+              && request.resource.data.estadoAnterior in ['listo','no_reparable']
               && request.resource.data.estadoNuevo == 'entregado'
-              && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == 'listo'
+              && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == request.resource.data.estadoAnterior
               && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.estado == 'entregado'
-              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId)
+              && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimaHistoriaId == historyId
+              && (esAdmin()
+                || alertaAdminSincronizada(
+                  historyId, orderId, request.resource.data.estadoAnterior, 'entregado')))
           );
         allow update, delete: if false;
       }
@@ -260,6 +307,25 @@ service cloud.firestore {
         && (gestionaTaller()
           || (esTecnico()
             && get(/databases/$(db)/documents/repairOrders/$(request.resource.data.orderId)).data.tecnicoId == request.auth.uid));
+      allow delete: if false;
+    }
+
+    match /adminNotifications/{alertaId} {
+      allow get, list: if esAdmin();
+      allow create: if alertaAdminValida(request.resource.data);
+      allow update: if esAdmin()
+        && (
+          (resource.data.tipo == 'repuesto'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['atendida','leida'])
+            && resource.data.atendida == false
+            && request.resource.data.atendida == true
+            && resource.data.leida == false
+            && request.resource.data.leida == true)
+          || (resource.data.tipo != 'repuesto'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leida'])
+            && resource.data.leida == false
+            && request.resource.data.leida == true)
+        );
       allow delete: if false;
     }
   }

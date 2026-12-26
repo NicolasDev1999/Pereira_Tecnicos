@@ -109,7 +109,7 @@ export default function Clientes() {
         </div>
       </form>
 
-      {aviso && <p role="status" className="text-cyan-300">{aviso}</p>}
+      {aviso && <p role="status" className="text-orange-300">{aviso}</p>}
 
       <div className="panel grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

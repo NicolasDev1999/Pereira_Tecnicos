@@ -1,4 +1,4 @@
-# Sistema de reparaciones de audio
+# Técnicos Pereira — Sistema de reparación de audio
 
 ## Puesta en marcha
 1. En la consola de Firebase: crea el proyecto, registra una app web, activa Authentication (correo/contraseña) y Firestore en modo producción.
@@ -27,6 +27,8 @@
 - Admin crea cuentas con rol `tecnico` en **Usuarios**. En **Órdenes**, admin y recepción asignan las órdenes a técnicos activos.
 - El rol `tecnico` ve únicamente sus órdenes asignadas y puede avanzar el trabajo de recibido a diagnóstico, reparación, espera de repuesto y listo.
 - Cada cambio de estado queda en el historial. Al marcarse entregada, sale de **Mis órdenes** y pasa a **Entregadas**; el técnico puede archivarla desde allí.
+- El técnico puede solicitar un repuesto describiéndolo; queda una alerta amarilla para el administrador. Si marca el equipo como no reparable, la alerta es roja y recepción puede registrar su devolución.
+- El administrador recibe alertas persistentes dentro de la aplicación cuando el técnico cambia el estado. La bandeja funciona en tiempo real mientras haya conexión.
 - El espacio del técnico busca por recibo, código de cliente, nombre, teléfono, correo, equipo o falla.
 - Cada técnico puede guardar notas privadas por orden y archivar/restaurar personalmente las órdenes entregadas; esto no las elimina ni las oculta a recepción/admin.
 - Las fichas se mantienen contraídas hasta abrirlas; muestran enlaces para llamar, usar WhatsApp o enviar correo.
@@ -44,6 +46,7 @@ Etapa 1 usa archivos planos en `src/`; desde la Etapa 2 se separa en `modules/{c
   - `history/{id}`: estado anterior y nuevo, usuario, fecha, comentario (registro inmutable de recepción y cambios de estado)
 - `users/{uid}/technicianEntries/{orderId}`: archivo personal y nota privada del técnico asignado
 - `publicOrderStatus/{codigo}`: equipo y estado mínimos para la consulta pública por código privado (lectura individual, sin listados)
+- `adminNotifications/{id}`: cambios de estado y solicitudes de repuestos para la bandeja privada del administrador
 - `conversations/{id}` (participantes, ordenId) y su subcolección `messages`
 - `notifications`, `equipmentCategories`, `spareParts`
 

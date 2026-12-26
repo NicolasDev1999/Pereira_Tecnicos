@@ -9,6 +9,7 @@ import Clientes from './Clientes'
 import Ordenes, { Comprobante } from './Ordenes'
 import Tecnico from './Tecnico'
 import ConsultaPublica from './ConsultaPublica'
+import AlertasAdmin from './AlertasAdmin'
 import './index.css'
 
 function App() {
@@ -23,36 +24,48 @@ function App() {
   const tecnico = perfil.rol === 'tecnico'
   return (
     <div className="min-h-screen md:flex">
-      <nav className="flex flex-wrap items-center gap-3 border-b border-slate-800 p-4 md:w-56 md:flex-col md:items-stretch md:border-r md:border-b-0">
-        <strong>Taller de audio</strong>
+      <nav className="flex flex-wrap items-center gap-3 border-b border-white/10 bg-black/30 p-4 backdrop-blur-xl md:w-64 md:flex-col md:items-stretch md:border-r md:border-b-0">
+        <NavLink to="/" className="mb-3 flex items-center gap-3">
+          <span className="brand-mark" aria-hidden="true">TP</span>
+          <span className="grid">
+            <strong className="text-sm tracking-wide">Técnicos Pereira</strong>
+            <span className="text-xs text-stone-500">Servicio técnico de audio</span>
+          </span>
+        </NavLink>
         <NavLink to="/" className="enlace">Inicio</NavLink>
         {recepcion && <NavLink to="/clientes" className="enlace">Clientes</NavLink>}
         {recepcion && <NavLink to="/ordenes" className="enlace">Órdenes</NavLink>}
         {tecnico && <NavLink to="/tecnico" className="enlace">Mis órdenes</NavLink>}
         {admin && <NavLink to="/usuarios" className="enlace">Usuarios</NavLink>}
-        <button className="text-left text-slate-400 md:mt-auto" onClick={() => signOut(auth)}>Cerrar sesión</button>
+        <button className="mt-2 text-left text-sm text-stone-400 hover:text-white md:mt-auto" onClick={() => signOut(auth)}>Cerrar sesión</button>
       </nav>
       <main className="flex-1 p-4 md:p-8">
+        <div className="page-enter mx-auto max-w-screen-2xl">
+        {admin && <AlertasAdmin />}
         <Routes>
           <Route path="/" element={
             <section className="grid gap-5">
               <div>
-                <h1 className="text-2xl font-semibold">Hola, {perfil.nombre}</h1>
-                <p className="mt-1 text-slate-400">Rol: {ROLES[perfil.rol]}</p>
+                <p className="eyebrow">Panel de trabajo</p>
+                <h1 className="mt-2 text-3xl font-bold">Hola, {perfil.nombre}</h1>
+                <p className="mt-1 text-stone-400">Rol: {ROLES[perfil.rol]}</p>
               </div>
               {recepcion && <div className="grid gap-4 sm:grid-cols-2">
-                <NavLink to="/clientes" className="panel block hover:border-cyan-400">
-                  <h2 className="text-lg font-semibold">Clientes</h2>
-                  <p className="mt-1 text-sm text-slate-400">Registra y consulta los clientes del taller.</p>
+                <NavLink to="/clientes" className="panel block hover:border-orange-400">
+                  <p className="eyebrow">Directorio</p>
+                  <h2 className="mt-2 text-xl font-semibold">Clientes</h2>
+                  <p className="mt-1 text-sm text-stone-400">Registra y consulta los clientes del taller.</p>
                 </NavLink>
-                <NavLink to="/ordenes" className="panel block hover:border-cyan-400">
-                  <h2 className="text-lg font-semibold">Órdenes de reparación</h2>
-                  <p className="mt-1 text-sm text-slate-400">Recibe equipos y genera comprobantes.</p>
+                <NavLink to="/ordenes" className="panel block hover:border-orange-400">
+                  <p className="eyebrow">Flujo del taller</p>
+                  <h2 className="mt-2 text-xl font-semibold">Órdenes de reparación</h2>
+                  <p className="mt-1 text-sm text-stone-400">Recibe equipos, sigue sus estados y gestiona repuestos.</p>
                 </NavLink>
               </div>}
-              {tecnico && <NavLink to="/tecnico" className="panel block hover:border-cyan-400">
-                <h2 className="text-lg font-semibold">Mis órdenes asignadas</h2>
-                <p className="mt-1 text-sm text-slate-400">Consulta tus trabajos, actualiza su estado y revisa el historial.</p>
+              {tecnico && <NavLink to="/tecnico" className="panel block hover:border-orange-400">
+                <p className="eyebrow">Mi estación</p>
+                <h2 className="mt-2 text-xl font-semibold">Mis órdenes asignadas</h2>
+                <p className="mt-1 text-sm text-stone-400">Actualiza el avance, solicita repuestos y revisa el historial.</p>
               </NavLink>}
             </section>
           } />
@@ -63,6 +76,7 @@ function App() {
           <Route path="/usuarios" element={admin ? <Usuarios /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </div>
       </main>
     </div>
   )
