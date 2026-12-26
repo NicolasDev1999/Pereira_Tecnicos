@@ -1,0 +1,62 @@
+# Sistema de reparaciones de audio
+
+## Puesta en marcha
+1. En la consola de Firebase: crea el proyecto, registra una app web, activa Authentication (correo/contraseña) y Firestore en modo producción.
+2. Copia `.env.example` como `.env.local` y completa los valores de la app web. En PowerShell: `Copy-Item .env.example .env.local`.
+3. Instala dependencias e inicia Vite. En PowerShell usa `npm.cmd install` y `npm.cmd run dev`; en otras terminales, `npm install` y `npm run dev`.
+4. Primer administrador: crea el usuario en Authentication, copia su UID y crea `users/{UID}` con `nombre`, `email`, `rol: "admin"` (texto) y `activo: true` (booleano).
+5. Publica el contenido de `firestore.rules` en Firestore → Reglas.
+6. Publicar la aplicación: `npm.cmd run build` (PowerShell) o `npm run build`, luego `npx firebase-tools login` y `npx firebase-tools deploy --project TU_PROYECTO`.
+
+## Publicación gratis en GitHub Pages
+1. Crea un repositorio **público** llamado `taller-audio` en GitHub Free y sube el contenido de esta carpeta (no incluyas `.env.local`).
+2. En el repositorio abre **Settings → Secrets and variables → Actions → Variables** y agrega `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` y `VITE_FIREBASE_MESSAGING_SENDER_ID` con los valores de la app web de Firebase.
+3. En **Settings → Pages**, selecciona **GitHub Actions** como origen. Cada push a `main` construirá y publicará el sitio; la primera ejecución también puede iniciarse desde **Actions**.
+4. En Firebase Authentication → Settings → Authorized domains, agrega `nicolasdev1999.github.io`. Publica también `firestore.rules` en Firebase; GitHub Pages aloja la interfaz, pero no despliega ni ejecuta Firestore.
+5. La dirección será `https://nicolasdev1999.github.io/taller-audio/`. La configuración web de Firebase queda visible en el navegador por diseño: protege los datos con las reglas de Firestore y no subas claves de servicio ni credenciales privadas.
+
+## Recepción
+- Los roles `admin` y `recepcion` pueden registrar y consultar clientes y crear órdenes de reparación.
+- No se solicita documento de identidad: cada cliente recibe automáticamente un código `CLI-...` basado en su ID de Firestore.
+- El teléfono se usa para evitar clientes duplicados; cada orden recibe un consecutivo anual `REP-AAAA-00001`.
+- El comprobante se puede imprimir o descargar como PDF con el nombre del equipo, y compartir por WhatsApp.
+- Cada recibo incluye un código privado y un enlace `/consulta?codigo=...` para revisar el estado sin crear una cuenta. Publica las reglas actuales de `firestore.rules` en Firebase antes de probar esta consulta.
+- Para crear la primera orden, crea primero un cliente.
+
+## Técnicos
+- Admin crea cuentas con rol `tecnico` en **Usuarios**. En **Órdenes**, admin y recepción asignan las órdenes a técnicos activos.
+- El rol `tecnico` ve únicamente sus órdenes asignadas y puede avanzar el trabajo de recibido a diagnóstico, reparación, espera de repuesto y listo.
+- Cada cambio de estado queda en el historial. Al marcarse entregada, sale de **Mis órdenes** y pasa a **Entregadas**; el técnico puede archivarla desde allí.
+- El espacio del técnico busca por recibo, código de cliente, nombre, teléfono, correo, equipo o falla.
+- Cada técnico puede guardar notas privadas por orden y archivar/restaurar personalmente las órdenes entregadas; esto no las elimina ni las oculta a recepción/admin.
+- Las fichas se mantienen contraídas hasta abrirlas; muestran enlaces para llamar, usar WhatsApp o enviar correo.
+
+## Arquitectura
+SPA en React conectada directamente a Auth y Firestore. Sin servidor: la seguridad vive en `firestore.rules`.
+Etapa 1 usa archivos planos en `src/`; desde la Etapa 2 se separa en `modules/{clientes,ordenes,tecnicos,mensajes,dashboard}`, `components/`, `services/` (incluye una interfaz `FileStorage` para sumar Storage después), `types/` y `utils/`.
+
+## Firestore
+- `users/{uid}`: nombre, email, rol, activo
+- `customers/{id}`: nombre, teléfono, teléfono normalizado, correo, dirección (el ID del documento es automático)
+- `customerKeys/{telefono}`: evita clientes duplicados
+- `counters/{año}`: consecutivo REP-2026-00001, con transacción
+- `repairOrders/{id}`: número, clienteId, copia de nombre, correo y teléfono, equipo, falla, técnicoId, estado, prioridad, fechas, presupuesto, searchTokens
+  - `history/{id}`: estado anterior y nuevo, usuario, fecha, comentario (registro inmutable de recepción y cambios de estado)
+- `users/{uid}/technicianEntries/{orderId}`: archivo personal y nota privada del técnico asignado
+- `publicOrderStatus/{codigo}`: equipo y estado mínimos para la consulta pública por código privado (lectura individual, sin listados)
+- `conversations/{id}` (participantes, ordenId) y su subcolección `messages`
+- `notifications`, `equipmentCategories`, `spareParts`
+
+Índices compuestos previstos: `tecnicoId+estado+actualizadoEn`, `estado+fechaEstimada`, `clienteId+creadoEn`.
+
+## Plan Spark y Blaze
+- Gratis (con cuotas): Authentication con correo, Firestore, Hosting y FCM (recepción y registro de dispositivos).
+- Requiere Blaze: Cloud Storage (fotos) y Cloud Functions (envío automático de push, borrar o bloquear cuentas de Auth desde la app). El envío push también puede hacerse desde un servidor propio seguro.
+- Limitación: desactivar un usuario le quita el acceso a los datos, pero su cuenta sigue en Authentication.
+
+## Etapas
+1. Base, autenticación y roles (hecha)
+2. Clientes, recepción, órdenes y comprobante PDF (hecha)
+3. Técnicos, estados e historial (hecha)
+4. Mensajería, notificaciones y dashboard
+5. Endurecimiento, pruebas de reglas, documentación y despliegue
