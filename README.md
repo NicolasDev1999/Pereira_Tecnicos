@@ -19,7 +19,7 @@
 - Los roles `admin` y `recepcion` pueden registrar y consultar clientes y crear órdenes de reparación.
 - No se solicita documento de identidad: cada cliente recibe automáticamente un código `CLI-...` basado en su ID de Firestore.
 - El teléfono se usa para evitar clientes duplicados; cada orden recibe un consecutivo anual `REP-AAAA-00001`.
-- Una orden puede incluir varios equipos con sus fallas; comparten técnico, seguimiento y presupuesto/pagos. El formato visible del teléfono agrupa los dígitos y los valores se muestran en COP.
+- Una orden puede incluir varios renglones de equipo, cada uno con cantidad recibida, falla y detalles físicos opcionales (color, tapas o tornillos faltantes); comparten técnico, seguimiento y presupuesto/pagos. El formato visible del teléfono agrupa los dígitos y los valores se muestran en COP.
 - Para registrar una entrega, la orden debe tener presupuesto y el total abonado debe cubrirlo. El comprobante se actualiza al recibir el pago; compartirlo por WhatsApp sigue siendo manual.
 - En finanzas, el check **Marcar como pago completo** registra automáticamente el saldo restante como un pago completo y lo deja identificado en el historial.
 - El directorio conserva todos los clientes, permite buscarlos y muestra 20 por página.
@@ -51,7 +51,7 @@ Etapa 1 usa archivos planos en `src/`; desde la Etapa 2 se separa en `modules/{c
 - `customers/{id}`: nombre, teléfono, teléfono normalizado, correo, dirección (el ID del documento es automático)
 - `customerKeys/{telefono}`: evita clientes duplicados
 - `counters/{año}`: consecutivo REP-2026-00001, con transacción
-- `repairOrders/{id}`: número, clienteId, copia de nombre, correo y teléfono, `equipos` (lista de equipo y falla), resumen de equipo/falla, técnicoId, estado, prioridad, fechas, presupuesto total, pagos y searchTokens
+- `repairOrders/{id}`: número, clienteId, copia de nombre, correo y teléfono, `equipos` (lista de equipo, cantidad, falla y detalles de recepción), resumen de equipo/falla, técnicoId, estado, prioridad, fechas, presupuesto total, pagos y searchTokens
   - `entregadoEn`: fecha de entrega, usada para organizar el archivo y las estadísticas
   - `history/{id}`: estado anterior y nuevo, usuario, fecha, comentario (registro inmutable de recepción y cambios de estado)
 - `users/{uid}/technicianEntries/{orderId}`: archivo personal y nota privada del técnico asignado

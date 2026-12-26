@@ -11,6 +11,18 @@ import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
 type Estado = EstadoOrden
 
+interface EquipoOrden {
+  equipo: string
+  falla: string
+  cantidad?: number
+  detalles?: string
+}
+
+interface EquipoOrdenCompleto extends EquipoOrden {
+  cantidad: number
+  detalles: string
+}
+
 interface Orden {
   id: string
   numero: string
@@ -21,7 +33,7 @@ interface Orden {
   clienteId?: string
   equipo: string
   falla: string
-  equipos?: { equipo: string; falla: string }[]
+  equipos?: EquipoOrden[]
   estado: Estado
   prioridad: string
   tecnicoId?: string | null
@@ -51,7 +63,7 @@ interface ResumenOrden {
   clienteId: string
   equipo: string
   falla: string
-  equipos?: { equipo: string; falla: string }[]
+  equipos?: EquipoOrden[]
   estado: Estado
   prioridad: string
   fechaEstimada: Timestamp | Date | null
@@ -67,6 +79,12 @@ interface Evento {
   usuarioNombre: string
   comentario: string
   creadoEn: Timestamp | Date
+}
+
+function equiposDeOrden(orden: Pick<Orden, 'equipos' | 'equipo' | 'falla'>): EquipoOrdenCompleto[] {
+  return orden.equipos?.length
+    ? orden.equipos.map(equipo => ({ ...equipo, cantidad: equipo.cantidad ?? 1, detalles: equipo.detalles ?? '' }))
+    : [{ equipo: orden.equipo, falla: orden.falla, cantidad: 1, detalles: '' }]
 }
 
 interface RegistroCustodia {
@@ -240,11 +258,11 @@ function TarjetaOrden({
           <div className="sm:col-span-2">
             <strong>Equipos y fallas reportadas:</strong>
             <ul className="mt-1 grid gap-2">
-              {(orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }])
-                .map((equipo, indice) => (
+              {equiposDeOrden(orden).map((equipo, indice) => (
                   <li key={`${indice}-${equipo.equipo}`} className="rounded-lg border border-slate-700 p-3">
-                    <p className="font-medium">{indice + 1}. {equipo.equipo}</p>
-                    <p className="mt-1 text-sm text-slate-300">{equipo.falla}</p>
+                    <p className="font-medium">{indice + 1}. {equipo.cantidad} × {equipo.equipo}</p>
+                    <p className="mt-1 text-sm text-slate-300"><strong>Falla:</strong> {equipo.falla}</p>
+                    {equipo.detalles && <p className="mt-1 text-sm text-slate-400"><strong>Detalles al recibir:</strong> {equipo.detalles}</p>}
                   </li>
                 ))}
             </ul>
@@ -698,7 +716,7 @@ export default function Tecnico() {
           clienteId: orden.clienteId ?? '',
           equipo: orden.equipo,
           falla: orden.falla,
-          equipos: orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }],
+          equipos: equiposDeOrden(orden),
           estado: orden.estado,
           prioridad: orden.prioridad,
           fechaEstimada: orden.fechaEstimada ?? null,

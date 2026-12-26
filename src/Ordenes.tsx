@@ -55,6 +55,28 @@ interface Orden {
 interface EquipoOrden {
   equipo: string
   falla: string
+  cantidad?: number
+  detalles?: string
+}
+
+interface EquipoOrdenCompleto extends EquipoOrden {
+  cantidad: number
+  detalles: string
+}
+
+interface EquipoFormulario {
+  equipo: string
+  falla: string
+  cantidad: string
+  detalles: string
+}
+
+interface FormularioOrden {
+  clienteId: string
+  equipos: EquipoFormulario[]
+  prioridad: string
+  fechaEstimada: string
+  presupuesto: string
 }
 
 interface Abono {
@@ -70,9 +92,9 @@ interface Tecnico {
   activo: boolean
 }
 
-const formularioInicial = {
+const formularioInicial: FormularioOrden = {
   clienteId: '',
-  equipos: [{ equipo: '', falla: '' }],
+  equipos: [{ equipo: '', falla: '', cantidad: '1', detalles: '' }],
   prioridad: 'normal',
   fechaEstimada: '',
   presupuesto: '',
@@ -102,8 +124,10 @@ function normalizar(texto: string) {
   return texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
 }
 
-function equiposDeOrden(orden: Orden): EquipoOrden[] {
-  return orden.equipos?.length ? orden.equipos : [{ equipo: orden.equipo, falla: orden.falla }]
+function equiposDeOrden(orden: Orden): EquipoOrdenCompleto[] {
+  return orden.equipos?.length
+    ? orden.equipos.map(equipo => ({ ...equipo, cantidad: equipo.cantidad ?? 1, detalles: equipo.detalles ?? '' }))
+    : [{ equipo: orden.equipo, falla: orden.falla, cantidad: 1, detalles: '' }]
 }
 
 export default function Ordenes() {
@@ -122,7 +146,7 @@ export default function Ordenes() {
   const [busqueda, setBusqueda] = useState('')
   const [filtroEstado, setFiltroEstado] = useState<'todas' | 'esperando_repuesto' | 'no_reparable' | 'listo'>('todas')
 
-  function actualizarEquipo(indice: number, campo: keyof EquipoOrden, valor: string) {
+  function actualizarEquipo(indice: number, campo: keyof EquipoFormulario, valor: string) {
     setFormulario(actual => ({
       ...actual,
       equipos: actual.equipos.map((equipo, i) => i === indice ? { ...equipo, [campo]: valor } : equipo),
@@ -165,16 +189,26 @@ export default function Ordenes() {
       setAviso('La sesión no está disponible. Vuelve a iniciar sesión.')
       return
     }
-    const equipos = formulario.equipos.map(({ equipo, falla }) => ({
+    const equipos: EquipoOrdenCompleto[] = formulario.equipos.map(({ equipo, falla, cantidad, detalles }) => ({
       equipo: equipo.trim(),
       falla: falla.trim(),
+      cantidad: Number(cantidad),
+      detalles: detalles.trim(),
     }))
-    if (equipos.length === 0 || equipos.some(equipo => equipo.equipo.length < 2 || equipo.falla.length < 2)) {
-      setAviso('Cada equipo debe tener un nombre y una falla reportada.')
+    if (equipos.length === 0 || equipos.some(equipo =>
+      equipo.equipo.length < 2
+      || equipo.falla.length < 2
+      || !Number.isSafeInteger(equipo.cantidad)
+      || equipo.cantidad < 1
+      || equipo.detalles.length > 500
+    )) {
+      setAviso('Cada renglón debe tener equipo, falla y una cantidad entera mayor que cero. Los detalles admiten hasta 500 caracteres.')
       return
     }
-    const equipoResumen = equipos.map(equipo => equipo.equipo).join(' · ')
-    const fallaResumen = equipos.map((equipo, indice) => `${indice + 1}. ${equipo.equipo}: ${equipo.falla}`).join(' | ')
+    const equipoResumen = equipos.map(equipo => `${equipo.cantidad} × ${equipo.equipo}`).join(' · ')
+    const fallaResumen = equipos.map((equipo, indice) =>
+      `${indice + 1}. ${equipo.cantidad} × ${equipo.equipo}: ${equipo.falla}${equipo.detalles ? ` (Recepción: ${equipo.detalles})` : ''}`,
+    ).join(' | ')
     const presupuesto = formulario.presupuesto.trim() ? Number(formulario.presupuesto) : null
     if (presupuesto !== null && (!Number.isSafeInteger(presupuesto) || presupuesto < 0)) {
       setAviso('El presupuesto debe ser un valor entero de pesos, igual o mayor que cero.')
@@ -575,7 +609,7 @@ export default function Ordenes() {
             <button type="button" className="boton-secundario"
               onClick={() => setFormulario(actual => ({
                 ...actual,
-                equipos: [...actual.equipos, { equipo: '', falla: '' }],
+                equipos: [...actual.equipos, { equipo: '', falla: '', cantidad: '1', detalles: '' }],
               }))}>
               Agregar equipo
             </button>
@@ -596,6 +630,15 @@ export default function Ordenes() {
               <label>Nombre del equipo
                 <input className="campo" required minLength={2} value={equipo.equipo}
                   onChange={e => actualizarEquipo(indice, 'equipo', e.target.value)} placeholder="Ej.: amplificador" />
+              </label>
+              <label>Cantidad recibida
+                <input className="campo" type="number" min="1" step="1" required value={equipo.cantidad}
+                  onChange={e => actualizarEquipo(indice, 'cantidad', e.target.value)} />
+              </label>
+              <label className="sm:col-span-2">Detalles al recibir (color, tapas o tornillos faltantes, etc.)
+                <textarea className="campo min-h-16" maxLength={500} value={equipo.detalles}
+                  onChange={e => actualizarEquipo(indice, 'detalles', e.target.value)}
+                  placeholder="Opcional: describe el estado y los accesorios recibidos." />
               </label>
               <label className="sm:col-span-2">Falla reportada
                 <textarea className="campo min-h-20" required minLength={2} value={equipo.falla}
@@ -730,14 +773,15 @@ async function construirPdf(orden: Orden, urlSeguimiento: string) {
   const detallesEquipos = equipos.map((equipo, indice) => {
     medidor.setFont('helvetica', 'bold')
     medidor.setFontSize(7)
-    const nombre = medidor.splitTextToSize(`${indice + 1}. ${equipo.equipo}`, 89)
+    const nombre = medidor.splitTextToSize(`${indice + 1}. ${equipo.cantidad} × ${equipo.equipo}`, 89)
     medidor.setFont('helvetica', 'normal')
     medidor.setFontSize(6)
-    const falla = medidor.splitTextToSize(equipo.falla, 86)
-    return { nombre, falla }
+    const falla = medidor.splitTextToSize(`Falla: ${equipo.falla}`, 86)
+    const recepcion = equipo.detalles ? medidor.splitTextToSize(`Recepción: ${equipo.detalles}`, 86) : []
+    return { nombre, falla, recepcion }
   })
   const altoDetalles = detallesEquipos.reduce(
-    (alto, detalle) => alto + detalle.nombre.length * 3.2 + detalle.falla.length * 2.7 + 2,
+    (alto, detalle) => alto + detalle.nombre.length * 3.2 + detalle.falla.length * 2.7 + detalle.recepcion.length * 2.7 + 2,
     0,
   )
   const yPago = Math.max(102, 90 + altoDetalles + 2)
@@ -830,13 +874,19 @@ async function construirPdf(orden: Orden, urlSeguimiento: string) {
     pdf.setFont('helvetica', 'bold')
     pdf.setFontSize(7)
     pdf.setTextColor(32, 38, 46)
-    pdf.text(pdf.splitTextToSize(`${indice + 1}. ${equipos[indice].equipo}`, anchoTexto), margen, yEquipo)
+    pdf.text(detalle.nombre, margen, yEquipo)
     yEquipo += detalle.nombre.length * 3.2
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(6)
     pdf.setTextColor(104, 112, 122)
     pdf.text(detalle.falla, margen + 3, yEquipo)
-    yEquipo += detalle.falla.length * 2.7 + 2
+    yEquipo += detalle.falla.length * 2.7
+    if (detalle.recepcion.length) {
+      pdf.text(detalle.recepcion, margen + 3, yEquipo + 2)
+      yEquipo += detalle.recepcion.length * 2.7 + 2
+    } else {
+      yEquipo += 2
+    }
   })
 
   pdf.setFillColor(255, 255, 255)
@@ -1107,8 +1157,9 @@ export function Comprobante() {
               <ul className="mt-1 grid gap-2">
                 {equiposDeOrden(orden).map((equipo, indice) => (
                   <li key={`${indice}-${equipo.equipo}`} className="rounded-lg border border-white/10 bg-white/[.04] p-3">
-                    <p className="font-medium">{indice + 1}. {equipo.equipo}</p>
-                    <p className="mt-1 text-sm text-slate-300">{equipo.falla}</p>
+                    <p className="font-medium">{indice + 1}. {equipo.cantidad} × {equipo.equipo}</p>
+                    <p className="mt-1 text-sm text-slate-300"><strong>Falla:</strong> {equipo.falla}</p>
+                    {equipo.detalles && <p className="mt-1 text-sm text-slate-400"><strong>Detalles al recibir:</strong> {equipo.detalles}</p>}
                   </li>
                 ))}
               </ul>

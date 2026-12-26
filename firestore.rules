@@ -133,9 +133,11 @@ service cloud.firestore {
         && d.falla is string && d.falla.size() > 1
         && d.equipos is list && d.equipos.size() > 0
         && d.equipos[0] is map
-        && d.equipos[0].keys().hasOnly(['equipo','falla'])
+        && d.equipos[0].keys().hasOnly(['equipo','falla','cantidad','detalles'])
         && d.equipos[0].equipo is string && d.equipos[0].equipo.size() > 1
         && d.equipos[0].falla is string && d.equipos[0].falla.size() > 1
+        && d.equipos[0].cantidad is int && d.equipos[0].cantidad >= 1
+        && d.equipos[0].detalles is string && d.equipos[0].detalles.size() <= 500
         && d.tecnicoId == null && d.tecnicoNombre == null
         && d.estado == 'recibido'
         && d.prioridad in ['normal','alta']
@@ -326,9 +328,13 @@ service cloud.firestore {
           && request.resource.data.resumen.equipos is list
           && request.resource.data.resumen.equipos.size() > 0
           && request.resource.data.resumen.equipos[0] is map
-          && request.resource.data.resumen.equipos[0].keys().hasOnly(['equipo','falla'])
+          && request.resource.data.resumen.equipos[0].keys().hasOnly(['equipo','falla','cantidad','detalles'])
           && request.resource.data.resumen.equipos[0].equipo is string
           && request.resource.data.resumen.equipos[0].falla is string
+          && request.resource.data.resumen.equipos[0].cantidad is int
+          && request.resource.data.resumen.equipos[0].cantidad >= 1
+          && request.resource.data.resumen.equipos[0].detalles is string
+          && request.resource.data.resumen.equipos[0].detalles.size() <= 500
           && request.resource.data.resumen.estado in estadosOrden()
           && request.resource.data.resumen.prioridad in ['normal','alta']
           && (request.resource.data.resumen.fechaEstimada == null || request.resource.data.resumen.fechaEstimada is timestamp)
