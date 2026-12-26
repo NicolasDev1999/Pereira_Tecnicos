@@ -4,6 +4,7 @@ import {
   collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, Timestamp, updateDoc, where,
 } from 'firebase/firestore'
 import { jsPDF } from 'jspdf'
+import QRCode from 'qrcode'
 import { db } from './firebase'
 import { useSesion } from './auth'
 import { codigoCortoOrden, nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
@@ -83,6 +84,8 @@ function saldoFinanciero(presupuesto: number | null, totalAbonado: number) {
   }
 }
 
+const formatoCOP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
+
 function tokensDe(texto: string) {
   return [...new Set(texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .split(/\s+/).filter(palabra => palabra.length > 1))]
@@ -99,6 +102,9 @@ export default function Ordenes() {
   const [tecnicos, setTecnicos] = useState<Tecnico[] | null>(null)
   const [ordenes, setOrdenes] = useState<Orden[] | null>(null)
   const [formulario, setFormulario] = useState(formularioInicial)
+  const [busquedaCliente, setBusquedaCliente] = useState('')
+  const [clientesSugeridosAbiertos, setClientesSugeridosAbiertos] = useState(false)
+  const [clienteActivoIndex, setClienteActivoIndex] = useState(0)
   const [aviso, setAviso] = useState('')
   const [ocupado, setOcupado] = useState(false)
   const [ordenOcupada, setOrdenOcupada] = useState('')
@@ -321,6 +327,58 @@ export default function Ordenes() {
     }
   }
 
+  async function reabrirPorGarantia(orden: Orden) {
+    if (!user || !perfil) {
+      setAviso('La sesión no está disponible. Vuelve a iniciar sesión.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAviso('')
+    const ordenRef = doc(db, 'repairOrders', orden.id)
+    const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
+    try {
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists() || snapshot.data().estado !== 'entregado') {
+          throw new Error('Solo se pueden reabrir por garantía órdenes entregadas.')
+        }
+        const actual = snapshot.data()
+        const ahora = serverTimestamp()
+        transaction.update(ordenRef, {
+          estado: 'diagnostico',
+          actualizadoEn: ahora,
+          ultimaHistoriaId: historialRef.id,
+        })
+        transaction.set(historialRef, {
+          estadoAnterior: 'entregado',
+          estadoNuevo: 'diagnostico',
+          usuarioId: user.uid,
+          usuarioNombre: perfil.nombre,
+          comentario: 'Reapertura por garantía. Se conserva el número y el código de seguimiento de la orden.',
+          creadoEn: ahora,
+        })
+        if (actual.codigoSeguimiento) {
+          transaction.set(doc(db, 'publicOrderStatus', actual.codigoSeguimiento), {
+            orderId: orden.id,
+            numero: actual.numero,
+            equipo: actual.equipo,
+            estado: 'diagnostico',
+            fechaEstimada: actual.fechaEstimada ?? null,
+            actualizadoEn: ahora,
+          })
+        }
+      })
+      setAviso(`La orden ${orden.numero} se reabrió por garantía con su mismo código.`)
+    } catch (error) {
+      console.error(`No se pudo reabrir por garantía la orden ${orden.numero}.`, error)
+      setAviso(error instanceof Error && error.message.startsWith('Solo se pueden')
+        ? error.message
+        : 'No se pudo reabrir la orden. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
   const ordenesFiltradas = useMemo(() => (ordenes ?? []).filter(orden => {
     const texto = normalizar(busqueda)
     const coincideBusqueda = !texto || [
@@ -335,6 +393,16 @@ export default function Ordenes() {
     return coincideBusqueda && (filtroEstado === 'todas' || orden.estado === filtroEstado)
   }), [ordenes, busqueda, filtroEstado])
 
+  const clienteSeleccionado = (clientes ?? []).find(cliente => cliente.id === formulario.clienteId)
+  const clientesCoincidentes = useMemo(() => {
+    const texto = normalizar(busquedaCliente)
+    if (!texto) return []
+    return (clientes ?? []).filter(cliente =>
+      [cliente.nombre, cliente.telefono, cliente.correo, `CLI-${cliente.id}`]
+        .some(valor => normalizar(valor).includes(texto)))
+  }, [clientes, busquedaCliente])
+  const clientesVisibles = clientesCoincidentes.slice(0, 8)
+
   const cantidadRepuestos = (ordenes ?? []).filter(orden => orden.estado === 'esperando_repuesto').length
   const cantidadNoReparables = (ordenes ?? []).filter(orden => orden.estado === 'no_reparable').length
   const cantidadListas = (ordenes ?? []).filter(orden => orden.estado === 'listo').length
@@ -348,17 +416,91 @@ export default function Ordenes() {
       </div>
 
       <form onSubmit={crearOrden} className="panel grid gap-3 md:grid-cols-2">
-        <label className="md:col-span-2">Cliente
-          <select className="campo" required value={formulario.clienteId}
-            onChange={e => setFormulario({ ...formulario, clienteId: e.target.value })}>
-            <option value="">Selecciona un cliente</option>
-            {(clientes ?? []).map(cliente =>
-              <option key={cliente.id} value={cliente.id}>
-                CLI-{cliente.id.toUpperCase()} — {cliente.nombre} — {cliente.telefono}
-              </option>)}
-          </select>
+        <div className="md:col-span-2">
+          <label htmlFor="buscar-cliente">Cliente</label>
+          {clienteSeleccionado ? (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-400/40 bg-orange-400/10 p-3">
+              <div>
+                <p className="font-medium">{clienteSeleccionado.nombre}</p>
+                <p className="text-sm text-slate-400">
+                  CLI-{clienteSeleccionado.id.toUpperCase()} · {clienteSeleccionado.telefono}
+                </p>
+              </div>
+              <button type="button" className="boton-secundario"
+                onClick={() => {
+                  setFormulario({ ...formulario, clienteId: '' })
+                  setBusquedaCliente('')
+                  setClientesSugeridosAbiertos(false)
+                }}>
+                Cambiar cliente
+              </button>
+            </div>
+          ) : (
+            <div className="relative">
+              <input id="buscar-cliente" className="campo" type="search" required
+                autoComplete="off" disabled={clientes === null}
+                placeholder={clientes === null ? 'Cargando clientes…' : 'Buscar por nombre, teléfono, correo o ID'}
+                value={busquedaCliente}
+                aria-autocomplete="list" aria-controls="sugerencias-clientes"
+                aria-expanded={clientesSugeridosAbiertos && Boolean(busquedaCliente.trim())}
+                aria-activedescendant={clientesSugeridosAbiertos && clientesVisibles.length
+                  ? `sugerencia-cliente-${clienteActivoIndex}` : undefined}
+                onFocus={() => setClientesSugeridosAbiertos(true)}
+                onChange={e => {
+                  setBusquedaCliente(e.target.value)
+                  setFormulario({ ...formulario, clienteId: '' })
+                  setClienteActivoIndex(0)
+                  setClientesSugeridosAbiertos(true)
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    setClientesSugeridosAbiertos(false)
+                  } else if (e.key === 'ArrowDown' && clientesVisibles.length) {
+                    e.preventDefault()
+                    setClientesSugeridosAbiertos(true)
+                    setClienteActivoIndex(index => Math.min(index + 1, clientesVisibles.length - 1))
+                  } else if (e.key === 'ArrowUp' && clientesVisibles.length) {
+                    e.preventDefault()
+                    setClienteActivoIndex(index => Math.max(index - 1, 0))
+                  } else if (e.key === 'Enter' && clientesSugeridosAbiertos && clientesVisibles.length) {
+                    e.preventDefault()
+                    const cliente = clientesVisibles[clienteActivoIndex]
+                    setFormulario({ ...formulario, clienteId: cliente.id })
+                    setBusquedaCliente('')
+                    setClientesSugeridosAbiertos(false)
+                  }
+                }} />
+              {clientesSugeridosAbiertos && busquedaCliente.trim() && (
+                <div id="sugerencias-clientes" role="listbox"
+                  className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-white/15 bg-stone-950 p-1 shadow-xl">
+                  {clientesVisibles.length ? clientesVisibles.map((cliente, index) => (
+                    <button id={`sugerencia-cliente-${index}`} key={cliente.id} type="button"
+                      role="option" aria-selected={index === clienteActivoIndex}
+                      className={`block w-full rounded-lg px-3 py-2 text-left ${index === clienteActivoIndex ? 'bg-orange-500/20' : 'hover:bg-white/10'}`}
+                      onMouseDown={e => e.preventDefault()}
+                      onMouseEnter={() => setClienteActivoIndex(index)}
+                      onClick={() => {
+                        setFormulario({ ...formulario, clienteId: cliente.id })
+                        setBusquedaCliente('')
+                        setClientesSugeridosAbiertos(false)
+                      }}>
+                      <span className="block font-medium">{cliente.nombre}</span>
+                      <span className="block text-sm text-slate-400">
+                        CLI-{cliente.id.toUpperCase()} · {cliente.telefono}{cliente.correo ? ` · ${cliente.correo}` : ''}
+                      </span>
+                    </button>
+                  )) : (
+                    <p className="px-3 py-2 text-sm text-slate-400">No se encontraron clientes.</p>
+                  )}
+                  {clientesCoincidentes.length > 8 && (
+                    <p className="px-3 py-2 text-xs text-slate-500">Mostrando los primeros 8 resultados; afina la búsqueda.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {clientes?.length === 0 && <span className="mt-1 block text-sm text-amber-300">Primero registra un cliente.</span>}
-        </label>
+        </div>
         <label>Equipo
           <input className="campo" required minLength={2} value={formulario.equipo}
             onChange={e => setFormulario({ ...formulario, equipo: e.target.value })} placeholder="Ej.: amplificador" />
@@ -464,6 +606,12 @@ export default function Ordenes() {
                             {orden.estado === 'no_reparable' ? 'Registrar devolución' : 'Marcar entregada'}
                           </button>
                         )}
+                        {orden.estado === 'entregado' && (
+                          <button className="text-left text-sm text-orange-300 underline" disabled={ordenOcupada === orden.id}
+                            onClick={() => void reabrirPorGarantia(orden)}>
+                            {ordenOcupada === orden.id ? 'Reabriendo…' : 'Reabrir por garantía'}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>)}
@@ -475,44 +623,53 @@ export default function Ordenes() {
   )
 }
 
-function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
+async function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
   const pdf = new jsPDF({ format: 'a5', unit: 'mm' })
   const ancho = pdf.internal.pageSize.getWidth()
   const margen = 14
   const anchoTexto = ancho - margen * 2
-  let y = 18
+  let y = 62
 
+  pdf.setFillColor(20, 20, 20)
+  pdf.rect(0, 0, ancho, 52, 'F')
+  pdf.setFillColor(249, 115, 22)
+  pdf.rect(0, 0, ancho, 3, 'F')
+  pdf.setTextColor(255, 255, 255)
   pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(18)
-  pdf.text('Técnicos Pereira', ancho / 2, y, { align: 'center' })
-  y += 8
+  pdf.setFontSize(20)
+  pdf.text('Técnicos Pereira', ancho / 2, 17, { align: 'center' })
   pdf.setFont('helvetica', 'normal')
-  pdf.setFontSize(11)
-  pdf.text('Comprobante de recepción', ancho / 2, y, { align: 'center' })
-  y += 8
+  pdf.setFontSize(9)
+  pdf.text('COMPROBANTE DE RECEPCIÓN Y PAGOS', ancho / 2, 23, { align: 'center' })
+  pdf.setFillColor(249, 115, 22)
+  pdf.roundedRect(margen, 29, anchoTexto, 12, 2, 2, 'F')
+  pdf.setTextColor(20, 20, 20)
   pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(14)
-  pdf.text(orden.numero, ancho / 2, y, { align: 'center' })
-  y += 10
-  pdf.setDrawColor(150)
+  pdf.setFontSize(15)
+  pdf.text(orden.numero, ancho / 2, 37, { align: 'center' })
+  pdf.setTextColor(80, 80, 80)
+  pdf.setFontSize(8)
+  pdf.text(`ID PARA LA CINTA: ${codigoCortoOrden(orden.numero)}`, ancho / 2, 47, { align: 'center' })
+  pdf.setTextColor(25, 25, 25)
+  pdf.setDrawColor(220)
   pdf.line(margen, y, ancho - margen, y)
-  y += 8
+  y += 6
 
   const agregarLinea = (titulo: string, valor: string) => {
     const lineas = pdf.splitTextToSize(`${titulo}: ${valor}`, anchoTexto)
-    const alto = lineas.length * 5 + 3
+    const alto = lineas.length * 5 + 1
     if (y + alto > 190) {
       pdf.addPage()
       y = 18
     }
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(10)
+    pdf.setTextColor(25, 25, 25)
     pdf.text(lineas, margen, y)
     y += alto
   }
 
   agregarLinea('Fecha', fechaTexto(orden.creadoEn))
-  agregarLinea('ID corto para cinta', codigoCortoOrden(orden.numero))
   agregarLinea('Cliente', orden.clienteNombre)
   agregarLinea('ID cliente', `CLI-${orden.clienteId.toUpperCase()}`)
   agregarLinea('Teléfono', orden.clienteTelefono)
@@ -522,8 +679,12 @@ function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
   agregarLinea('Estado', orden.estado)
   agregarLinea('Presupuesto estimado', orden.presupuesto === null
     ? 'Pendiente'
-    : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto))
-  agregarLinea('Total abonado', new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(orden.totalAbonado ?? 0))
+    : formatoCOP.format(orden.presupuesto))
+  const totalAbonado = orden.totalAbonado ?? 0
+  const pagadoCompleto = orden.presupuesto !== null && totalAbonado >= orden.presupuesto
+  agregarLinea('Estado del pago',
+    pagadoCompleto ? 'PAGADO POR COMPLETO' : orden.presupuesto === null ? 'Presupuesto pendiente' : 'Pago parcial')
+  agregarLinea('Valor cancelado', formatoCOP.format(totalAbonado))
   const saldo = saldoFinanciero(orden.presupuesto, orden.totalAbonado ?? 0)
   agregarLinea(saldo.etiqueta, saldo.valor)
   if (abonos.length === 0) {
@@ -531,12 +692,32 @@ function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
   } else {
     abonos.forEach(abono => agregarLinea(
       `Abono · ${fechaHoraTexto(abono.creadoEn)}`,
-      `${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(abono.monto)} · ${abono.usuarioNombre}`,
+      `${formatoCOP.format(abono.monto)} · ${abono.usuarioNombre}`,
     ))
   }
   if (orden.codigoSeguimiento) {
     agregarLinea('Código privado de seguimiento', orden.codigoSeguimiento)
-    agregarLinea('Consulta en línea', urlSeguimiento)
+  }
+  if (urlSeguimiento) {
+    const qr = await QRCode.toDataURL(urlSeguimiento, {
+      errorCorrectionLevel: 'M', margin: 1, width: 240,
+      color: { dark: '#111111', light: '#ffffff' },
+    })
+    if (y + 41 > 192) {
+      pdf.addPage()
+      y = 18
+    }
+    pdf.setDrawColor(249, 115, 22)
+    pdf.roundedRect(margen, y, anchoTexto, 40, 3, 3, 'S')
+    pdf.addImage(qr, 'PNG', margen + 3, y + 3, 34, 34)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(11)
+    pdf.setTextColor(25, 25, 25)
+    pdf.text('Consulta el estado', margen + 42, y + 11)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(8)
+    pdf.text(pdf.splitTextToSize('Escanea el código QR con tu celular para revisar el avance de la reparación.', anchoTexto - 46),
+      margen + 42, y + 17)
   }
   return pdf
 }
@@ -548,6 +729,7 @@ export function Comprobante() {
   const [cargando, setCargando] = useState(true)
   const [aviso, setAviso] = useState('')
   const [creandoSeguimiento, setCreandoSeguimiento] = useState(false)
+  const [codigoQr, setCodigoQr] = useState('')
 
   useEffect(() => {
     if (!id) {
@@ -595,6 +777,31 @@ export function Comprobante() {
     return () => { document.title = tituloAnterior }
   }, [orden?.equipo])
 
+  const urlQr = orden?.codigoSeguimiento
+    ? `${window.location.origin}${import.meta.env.BASE_URL}consulta?codigo=${orden.codigoSeguimiento}`
+    : ''
+
+  useEffect(() => {
+    if (!urlQr) {
+      setCodigoQr('')
+      return
+    }
+    let cancelado = false
+    QRCode.toDataURL(urlQr, {
+      errorCorrectionLevel: 'M', margin: 1, width: 240,
+      color: { dark: '#111111', light: '#ffffff' },
+    }).then(imagen => {
+      if (!cancelado) setCodigoQr(imagen)
+    }).catch(error => {
+      console.error('No se pudo generar el código QR del comprobante.', error)
+      if (!cancelado) {
+        setCodigoQr('error')
+        setAviso('No se pudo generar el código QR. El enlace de consulta sigue disponible.')
+      }
+    })
+    return () => { cancelado = true }
+  }, [urlQr])
+
   async function activarSeguimiento() {
     if (!id || !orden) return
     setCreandoSeguimiento(true)
@@ -634,9 +841,15 @@ export function Comprobante() {
     return `${window.location.origin}${import.meta.env.BASE_URL}consulta?codigo=${orden.codigoSeguimiento}`
   }
 
-  function descargarPdf() {
+  async function descargarPdf() {
     if (!orden) return
-    construirPdf(orden, urlSeguimiento(), abonos ?? []).save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
+    try {
+      const pdf = await construirPdf(orden, urlSeguimiento(), abonos ?? [])
+      pdf.save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
+    } catch (error) {
+      console.error('No se pudo generar el PDF del comprobante.', error)
+      setAviso('No se pudo generar el PDF. Verifica e inténtalo de nuevo.')
+    }
   }
 
   async function enviarPorWhatsApp() {
@@ -646,8 +859,20 @@ export function Comprobante() {
       return
     }
     const link = urlSeguimiento()
-    const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tu equipo ${orden.equipo}. Consulta el estado aquí: ${link}`
-    const pdf = construirPdf(orden, link, abonos ?? [])
+    const totalAbonado = orden.totalAbonado ?? 0
+    const pagadoCompleto = orden.presupuesto !== null && totalAbonado >= orden.presupuesto
+    const textoPago = pagadoCompleto
+      ? `Pago cancelado por completo: ${formatoCOP.format(totalAbonado)}.`
+      : `Valor cancelado hasta ahora: ${formatoCOP.format(totalAbonado)}.`
+    const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tu equipo ${orden.equipo}. ${textoPago} Consulta el estado aquí: ${link}`
+    let pdf: jsPDF
+    try {
+      pdf = await construirPdf(orden, link, abonos ?? [])
+    } catch (error) {
+      console.error('No se pudo generar el PDF para WhatsApp.', error)
+      setAviso('No se pudo preparar el comprobante para WhatsApp. Verifica e inténtalo de nuevo.')
+      return
+    }
     const archivo = new File([pdf.output('blob')], `${nombreArchivoSeguro(orden.equipo)}.pdf`, { type: 'application/pdf' })
     const wa = numeroWhatsApp(orden.clienteTelefono)
     const urlWhatsApp = `https://wa.me/${wa}?text=${encodeURIComponent(mensaje)}`
@@ -671,6 +896,8 @@ export function Comprobante() {
   if (abonos === null) return <p>Cargando comprobante…</p>
 
   const saldo = saldoFinanciero(orden.presupuesto, orden.totalAbonado ?? 0)
+  const totalAbonado = orden.totalAbonado ?? 0
+  const pagadoCompleto = orden.presupuesto !== null && totalAbonado >= orden.presupuesto
   return (
     <section className="mx-auto grid max-w-2xl gap-4">
       <div className="no-print flex flex-wrap gap-3">
@@ -694,45 +921,81 @@ export function Comprobante() {
           <a className="text-orange-300 underline" href={urlSeguimiento()} target="_blank" rel="noreferrer">Abrir consulta pública</a>
         </div>}
       {aviso && <p role="status" className="no-print text-orange-300">{aviso}</p>}
-      <article id="comprobante" className="panel grid gap-5">
-        <header className="border-b border-slate-600 pb-4 text-center">
-          <h1 className="text-2xl font-bold">Técnicos Pereira</h1>
-          <p className="mt-1 text-slate-400">Comprobante de recepción de equipo</p>
-          <p className="mt-3 text-xl font-semibold">{orden.numero}</p>
-          <p className="mt-2 rounded border border-orange-500/40 bg-orange-500/10 px-3 py-2 font-mono text-lg font-bold text-orange-300">
-            ID PARA LA CINTA: {codigoCortoOrden(orden.numero)}
-          </p>
+      <article id="comprobante" className="overflow-hidden rounded-2xl border border-orange-500/30 bg-stone-950 shadow-2xl">
+        <header className="bg-gradient-to-br from-orange-500 to-amber-400 px-6 py-7 text-stone-950">
+          <p className="text-xs font-black uppercase tracking-[.2em]">Técnicos Pereira · Servicio técnico</p>
+          <h1 className="mt-2 text-3xl font-black">Comprobante</h1>
+          <p className="mt-1 font-medium">Recepción y seguimiento de equipo</p>
+          <div className="mt-5 flex flex-wrap items-end justify-between gap-3 border-t border-black/20 pt-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider">Orden</p>
+              <p className="text-2xl font-black">{orden.numero}</p>
+            </div>
+            <p className="rounded-lg border border-black/20 bg-black/10 px-3 py-2 font-mono text-sm font-bold">
+              ID CINTA · {codigoCortoOrden(orden.numero)}
+            </p>
+          </div>
         </header>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <p><strong>Fecha de recepción:</strong><br />{fechaTexto(orden.creadoEn)}</p>
-          <p><strong>Estado:</strong><br /><span className={`badge mt-2 ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></p>
-          <p><strong>Cliente:</strong><br />{orden.clienteNombre}</p>
-          <p><strong>ID de cliente:</strong><br />CLI-{orden.clienteId.toUpperCase()}</p>
-          <p><strong>Teléfono:</strong><br />{orden.clienteTelefono}</p>
-          {orden.clienteCorreo && <p><strong>Correo:</strong><br />{orden.clienteCorreo}</p>}
-          <p><strong>Equipo:</strong><br />{orden.equipo}</p>
-          <p className="sm:col-span-2"><strong>Falla reportada:</strong><br />{orden.falla}</p>
-          <p><strong>Presupuesto estimado:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
-          <p><strong>Total abonado:</strong><br />{new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(orden.totalAbonado ?? 0)}</p>
-          <p><strong>{saldo.etiqueta}:</strong><br />{saldo.valor}</p>
-          {orden.codigoSeguimiento && <p className="sm:col-span-2"><strong>Código privado para consultar el estado:</strong><br /><span className="break-all font-mono">{orden.codigoSeguimiento}</span></p>}
+        <div className="grid gap-5 p-5 sm:p-6">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <p><strong>Fecha de recepción</strong><br />{fechaTexto(orden.creadoEn)}</p>
+            <p><strong>Estado de reparación</strong><br /><span className={`badge mt-2 ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></p>
+            <p><strong>Cliente</strong><br />{orden.clienteNombre}</p>
+            <p><strong>ID de cliente</strong><br />CLI-{orden.clienteId.toUpperCase()}</p>
+            <p><strong>Teléfono</strong><br />{orden.clienteTelefono}</p>
+            {orden.clienteCorreo && <p><strong>Correo</strong><br />{orden.clienteCorreo}</p>}
+            <p><strong>Equipo</strong><br />{orden.equipo}</p>
+            <p className="sm:col-span-2"><strong>Falla reportada</strong><br />{orden.falla}</p>
+          </div>
+          <section className="grid gap-3 rounded-xl border border-white/10 bg-white/[.04] p-4 sm:grid-cols-3">
+            <div>
+              <p className="eyebrow">Presupuesto</p>
+              <p className="mt-1 font-semibold">{orden.presupuesto === null ? 'Pendiente' : formatoCOP.format(orden.presupuesto)}</p>
+            </div>
+            <div>
+              <p className="eyebrow">Valor cancelado</p>
+              <p className="mt-1 text-xl font-bold text-emerald-300">{formatoCOP.format(totalAbonado)}</p>
+            </div>
+            <div>
+              <p className="eyebrow">{pagadoCompleto ? 'Estado del pago' : saldo.etiqueta}</p>
+              <p className={`mt-1 font-bold ${pagadoCompleto ? 'text-emerald-300' : ''}`}>
+                {pagadoCompleto ? 'PAGADO POR COMPLETO' : saldo.valor}
+              </p>
+            </div>
+          </section>
+          {orden.codigoSeguimiento && (
+            <section className="flex flex-wrap items-center gap-4 rounded-xl border border-orange-400/30 bg-orange-400/5 p-4">
+              {codigoQr && codigoQr !== 'error'
+                ? <img src={codigoQr} alt="Código QR para consultar el estado de la orden" className="h-28 w-28 rounded-lg bg-white p-1" />
+                : <div className="grid h-28 w-28 place-items-center rounded-lg bg-white px-2 text-center text-xs text-stone-700">
+                  {codigoQr === 'error' ? 'QR no disponible' : 'Generando QR…'}
+                </div>}
+              <div className="min-w-0 flex-1">
+                <h2 className="font-bold">Consulta el estado de tu equipo</h2>
+                <p className="mt-1 text-sm text-slate-300">Escanea el código QR con la cámara de tu celular.</p>
+                <a className="mt-2 block break-all text-sm text-orange-300 underline" href={urlSeguimiento()} target="_blank" rel="noreferrer">
+                  Abrir consulta en línea
+                </a>
+                <p className="mt-2 break-all font-mono text-xs text-slate-500">Código: {orden.codigoSeguimiento}</p>
+              </div>
+            </section>
+          )}
+          <section className="grid gap-2 border-t border-slate-700 pt-4">
+            <h2 className="font-semibold">Abonos registrados</h2>
+            {abonos.length === 0
+              ? <p className="text-sm text-slate-400">No se han registrado abonos.</p>
+              : <ol className="grid gap-2 text-sm">
+                {abonos.map(abono =>
+                  <li key={abono.id} className="flex flex-wrap justify-between gap-2">
+                    <span>{formatoCOP.format(abono.monto)} · {abono.usuarioNombre}</span>
+                    <time className="text-slate-400">{fechaHoraTexto(abono.creadoEn)}</time>
+                  </li>)}
+              </ol>}
+          </section>
+          <footer className="border-t border-slate-700 pt-4 text-sm text-slate-400">
+            Conserve este comprobante. El número de orden y el ID de cinta se mantienen si el equipo regresa por garantía.
+          </footer>
         </div>
-        <section className="grid gap-2 border-t border-slate-600 pt-4">
-          <h2 className="font-semibold">Abonos registrados</h2>
-          {abonos.length === 0
-            ? <p className="text-sm text-slate-400">No se han registrado abonos.</p>
-            : <ol className="grid gap-2 text-sm">
-              {abonos.map(abono =>
-                <li key={abono.id} className="flex flex-wrap justify-between gap-2">
-                  <span>{new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(abono.monto)} · {abono.usuarioNombre}</span>
-                  <time className="text-slate-400">{fechaHoraTexto(abono.creadoEn)}</time>
-                </li>)}
-            </ol>}
-        </section>
-        {orden.codigoSeguimiento && <p className="break-words text-sm text-slate-400">Consulta el estado de tu equipo en: {urlSeguimiento()}</p>}
-        <footer className="border-t border-slate-600 pt-4 text-sm text-slate-400">
-          Conserve este comprobante para consultar el estado de su equipo.
-        </footer>
       </article>
     </section>
   )

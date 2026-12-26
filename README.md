@@ -20,6 +20,8 @@
 - No se solicita documento de identidad: cada cliente recibe automáticamente un código `CLI-...` basado en su ID de Firestore.
 - El teléfono se usa para evitar clientes duplicados; cada orden recibe un consecutivo anual `REP-AAAA-00001`.
 - El comprobante se puede imprimir o descargar como PDF con el nombre del equipo, y compartir por WhatsApp.
+- Las órdenes entregadas se pueden reabrir por garantía; conservan el número, el ID de cinta y el código de seguimiento, y el cambio queda en el historial.
+- Al completar el pago, WhatsApp se abre con el total cancelado y el mismo ID de orden. El comprobante muestra el pago y un QR para consultar el estado.
 - Cada recibo incluye un código privado y un enlace `/consulta?codigo=...` para revisar el estado sin crear una cuenta. Publica las reglas actuales de `firestore.rules` en Firebase antes de probar esta consulta.
 - Para crear la primera orden, crea primero un cliente.
 
@@ -27,8 +29,8 @@
 - Admin crea cuentas con rol `tecnico` en **Usuarios**. En **Órdenes**, admin y recepción asignan las órdenes a técnicos activos.
 - El rol `tecnico` ve únicamente sus órdenes asignadas y puede avanzar el trabajo de recibido a diagnóstico, reparación, espera de repuesto y listo.
 - Cada cambio de estado queda en el historial. Al marcarse entregada, sale de **Mis órdenes** y pasa a **Entregadas**; el técnico puede archivarla desde allí.
-- El técnico puede solicitar un repuesto describiéndolo; queda una alerta amarilla para el administrador. Si marca el equipo como no reparable, la alerta es roja y recepción puede registrar su devolución.
-- El administrador recibe alertas persistentes dentro de la aplicación cuando el técnico cambia el estado. La bandeja funciona en tiempo real mientras haya conexión.
+- El técnico puede solicitar un repuesto describiéndolo; queda una alerta amarilla para administración y recepción. Si marca el equipo como no reparable, la alerta es roja y recepción puede registrar su devolución.
+- Administración y recepción reciben alertas persistentes dentro de la aplicación cuando el técnico cambia el estado. La bandeja funciona en tiempo real mientras haya conexión.
 - El espacio del técnico busca por recibo, código de cliente, nombre, teléfono, correo, equipo o falla.
 - Cada técnico puede guardar notas privadas por orden y archivar/restaurar personalmente las órdenes entregadas; esto no las elimina ni las oculta a recepción/admin.
 - Las fichas se mantienen contraídas hasta abrirlas; muestran enlaces para llamar, usar WhatsApp o enviar correo.

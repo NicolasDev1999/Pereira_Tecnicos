@@ -58,7 +58,7 @@ function App() {
       </nav>
       <main className="flex-1 p-4 md:p-8">
         <div className="page-enter mx-auto max-w-screen-2xl">
-        {admin && <AlertasAdmin />}
+        {recepcion && <AlertasAdmin />}
         <Routes>
           <Route path="/" element={
             <section className="grid gap-5">

@@ -198,7 +198,7 @@ function TarjetaOrden({
   const [nota, setNota] = useState(registro?.nota ?? '')
   const [abierta, setAbierta] = useState(false)
   const acciones = accionesPorEstado[orden.estado] ?? []
-  const archivado = registro?.archivado === true
+  const archivado = registro?.archivado === true && orden.estado === 'entregado'
   const telefono = orden.clienteTelefono.replace(/[^\d+]/g, '')
   const telefonoWA = numeroWhatsApp(orden.clienteTelefono)
   const requiereDetalle = (estado: Estado) => estado === 'esperando_repuesto' || estado === 'no_reparable'
@@ -400,7 +400,7 @@ export default function Tecnico() {
         ].some(valor => normalizar(valor).includes(termino))
       }
       if (termino && normalizar(codigoCortoOrden(orden.numero)) === termino) return true
-      const estaArchivada = registros?.[orden.id]?.archivado === true
+      const estaArchivada = registros?.[orden.id]?.archivado === true && orden.estado === 'entregado'
       const entregada = orden.estado === 'entregado'
       if (pestana === 'asignadas' && (estaArchivada || entregada
         || orden.estado === 'no_reparable' || orden.estado === 'esperando_repuesto')) return false
@@ -452,7 +452,7 @@ export default function Tecnico() {
     const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
     const alertaRef = doc(db, 'adminNotifications', historialRef.id)
     try {
-      await runTransaction(db, async transaction => {
+      const cambio = await runTransaction(db, async transaction => {
         const snapshot = await transaction.get(ordenRef)
         if (!snapshot.exists() || snapshot.data().tecnicoId !== user.uid) {
           throw new Error('La orden ya no está asignada a tu usuario.')
@@ -486,28 +486,39 @@ export default function Tecnico() {
             actualizadoEn: ahora,
           })
         }
-        transaction.set(alertaRef, {
-          orderId: orden.id,
-          numero: actual.numero,
-          equipo: actual.equipo,
+        return {
+          numero: actual.numero as string,
+          equipo: actual.equipo as string,
           estadoAnterior,
+        }
+      })
+      try {
+        await setDoc(alertaRef, {
+          orderId: orden.id,
+          numero: cambio.numero,
+          equipo: cambio.equipo,
+          estadoAnterior: cambio.estadoAnterior,
           estadoNuevo,
           tipo: estadoNuevo === 'esperando_repuesto'
             ? 'repuesto'
             : estadoNuevo === 'no_reparable' ? 'no_reparable' : 'estado',
           detalle: comentario.trim(),
           usuarioNombre: perfil.nombre,
-          creadoEn: ahora,
+          creadoEn: serverTimestamp(),
           leida: false,
           atendida: false,
         })
-      })
+      } catch (error) {
+        console.error(`El estado se actualizó, pero no se pudo registrar la alerta de ${orden.numero}.`, error)
+        setAvisoAccion(`El estado se actualizó, pero no se pudo guardar la alerta. ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
       setAvisoAccion(`La orden ${orden.numero} ahora está: ${ETIQUETAS_ESTADO[estadoNuevo]}.`)
     } catch (error) {
       console.error(`No se pudo actualizar la orden ${orden.numero}.`, error)
       setAvisoAccion(error instanceof Error && error.message.startsWith('La orden')
         ? error.message
-        : 'No se pudo actualizar el estado. Verifica las reglas de Firestore y tu conexión.')
+        : `No se pudo actualizar el estado. Verifica que el técnico siga asignado y que las reglas actuales estén publicadas. ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setOrdenOcupada('')
     }
@@ -587,10 +598,13 @@ export default function Tecnico() {
       setAvisoAccion('El abono debe ser un valor mayor que cero, en pesos enteros.')
       return false
     }
+    const pagoCompletoPrevisto = orden.presupuesto !== null
+      && (orden.totalAbonado ?? 0) + monto === orden.presupuesto
+    const ventanaPago = pagoCompletoPrevisto ? window.open('about:blank', '_blank') : null
     setOrdenOcupada(orden.id)
     setAvisoAccion('')
     try {
-      await runTransaction(db, async transaction => {
+      const pago = await runTransaction(db, async transaction => {
         const ordenRef = doc(db, 'repairOrders', orden.id)
         const abonoRef = doc(collection(db, 'repairOrders', orden.id, 'payments'))
         const snapshot = await transaction.get(ordenRef)
@@ -616,10 +630,37 @@ export default function Tecnico() {
           usuarioNombre: perfil.nombre,
           creadoEn: serverTimestamp(),
         })
+        return {
+          totalNuevo,
+          presupuesto: typeof actual.presupuesto === 'number' ? actual.presupuesto : null,
+          numero: actual.numero as string,
+          telefono: actual.clienteTelefono as string,
+          codigoSeguimiento: actual.codigoSeguimiento as string | undefined,
+        }
       })
-      setAvisoAccion(`Abono de ${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(monto)} registrado en ${orden.numero}.`)
+      if (pago.presupuesto !== null && pago.totalNuevo === pago.presupuesto) {
+        const totalTexto = new Intl.NumberFormat('es-CO', {
+          style: 'currency', currency: 'COP', maximumFractionDigits: 0,
+        }).format(pago.totalNuevo)
+        const seguimiento = pago.codigoSeguimiento
+          ? `${window.location.origin}${import.meta.env.BASE_URL}consulta?codigo=${pago.codigoSeguimiento}`
+          : ''
+        const mensaje = `Hola, el pago de tu orden ${pago.numero} (ID de cinta ${codigoCortoOrden(pago.numero)}) quedó cancelado por completo. Valor cancelado: ${totalTexto}.${seguimiento ? ` Consulta el estado del equipo aquí: ${seguimiento}` : ''}`
+        const urlWhatsApp = `https://wa.me/${numeroWhatsApp(pago.telefono)}?text=${encodeURIComponent(mensaje)}`
+        if (ventanaPago) {
+          ventanaPago.opener = null
+          ventanaPago.location.href = urlWhatsApp
+        } else {
+          window.location.assign(urlWhatsApp)
+        }
+        setAvisoAccion(`Pago completo de ${pago.numero} registrado. WhatsApp quedó abierto con el mismo ID y el total cancelado.`)
+      } else {
+        ventanaPago?.close()
+        setAvisoAccion(`Abono de ${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(monto)} registrado en ${orden.numero}.`)
+      }
       return true
     } catch (error) {
+      ventanaPago?.close()
       console.error(`No se pudo registrar el abono de la orden ${orden.numero}.`, error)
       setAvisoAccion(error instanceof Error && error.message.startsWith('La ')
         ? error.message

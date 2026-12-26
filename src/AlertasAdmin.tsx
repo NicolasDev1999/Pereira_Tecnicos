@@ -30,12 +30,13 @@ function fechaHoraTexto(valor: Timestamp | Date) {
 
 export default function AlertasAdmin() {
   const { perfil } = useSesion()
+  const puedeVerAlertas = perfil?.rol === 'admin' || perfil?.rol === 'recepcion'
   const [alertas, setAlertas] = useState<AlertaAdmin[] | null>(null)
   const [aviso, setAviso] = useState('')
   const [alertaOcupada, setAlertaOcupada] = useState('')
 
   useEffect(() => {
-    if (perfil?.rol !== 'admin') {
+    if (!puedeVerAlertas) {
       setAlertas([])
       return
     }
@@ -54,12 +55,12 @@ export default function AlertasAdmin() {
       error => {
         console.error('No se pudieron cargar las alertas del taller.', error)
         setAlertas([])
-        setAviso('No se pudieron cargar las alertas. Verifica las reglas publicadas en Firestore.')
+        setAviso(`No se pudieron cargar las alertas. Verifica las reglas publicadas en Firestore. ${error.message}`)
       },
     )
-  }, [perfil?.rol])
+  }, [puedeVerAlertas])
 
-  if (perfil?.rol !== 'admin') return null
+  if (!puedeVerAlertas) return null
 
   const pendientes = (alertas ?? []).filter(alerta =>
     alerta.tipo === 'repuesto' ? !alerta.atendida : !alerta.leida).length
@@ -72,7 +73,7 @@ export default function AlertasAdmin() {
         alerta.tipo === 'repuesto' ? { atendida: true, leida: true } : { leida: true })
     } catch (error) {
       console.error(`No se pudo actualizar la alerta de la orden ${alerta.numero}.`, error)
-      setAviso('No se pudo actualizar la alerta. Verifica las reglas de Firestore y tu conexión.')
+      setAviso(`No se pudo actualizar la alerta. Verifica las reglas de Firestore y tu conexión. ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setAlertaOcupada('')
     }
