@@ -16,6 +16,12 @@ interface Cliente {
   correo: string
 }
 
+function fechaHoraTexto(valor: Timestamp | Date | null) {
+  if (!valor) return 'Registrando…'
+  const fecha = valor instanceof Timestamp ? valor.toDate() : valor
+  return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(fecha)
+}
+
 interface Orden {
   id: string
   numero: string
@@ -35,7 +41,15 @@ interface Orden {
   prioridad: string
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
+  totalAbonado?: number
   creadoEn: Timestamp | Date
+}
+
+interface Abono {
+  id: string
+  monto: number
+  usuarioNombre: string
+  creadoEn: Timestamp | Date | null
 }
 
 interface Tecnico {
@@ -57,6 +71,16 @@ function fechaTexto(valor: Timestamp | Date | null | undefined) {
   if (!valor) return 'Sin definir'
   const fecha = valor instanceof Timestamp ? valor.toDate() : valor
   return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium' }).format(fecha)
+}
+
+function saldoFinanciero(presupuesto: number | null, totalAbonado: number) {
+  if (presupuesto === null) return { etiqueta: 'Saldo pendiente', valor: 'Presupuesto pendiente' }
+  const saldo = presupuesto - totalAbonado
+  return {
+    etiqueta: saldo < 0 ? 'Excedente abonado' : 'Saldo pendiente',
+    valor: new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
+      .format(Math.abs(saldo)),
+  }
 }
 
 function tokensDe(texto: string) {
@@ -160,6 +184,8 @@ export default function Ordenes() {
           prioridad: formulario.prioridad,
           fechaEstimada,
           presupuesto,
+          totalAbonado: 0,
+          ultimoAbonoId: null,
           searchTokens: tokensDe(`${numero} ${cliente.nombre} ${cliente.telefono} ${formulario.equipo} ${formulario.falla}`),
           creadoEn: ahora,
           actualizadoEn: ahora,
@@ -449,7 +475,7 @@ export default function Ordenes() {
   )
 }
 
-function construirPdf(orden: Orden, urlSeguimiento: string) {
+function construirPdf(orden: Orden, urlSeguimiento: string, abonos: Abono[]) {
   const pdf = new jsPDF({ format: 'a5', unit: 'mm' })
   const ancho = pdf.internal.pageSize.getWidth()
   const margen = 14
@@ -493,12 +519,21 @@ function construirPdf(orden: Orden, urlSeguimiento: string) {
   if (orden.clienteCorreo) agregarLinea('Correo', orden.clienteCorreo)
   agregarLinea('Equipo', orden.equipo)
   agregarLinea('Falla reportada', orden.falla)
-  agregarLinea('Prioridad', orden.prioridad === 'alta' ? 'Alta' : 'Normal')
   agregarLinea('Estado', orden.estado)
-  agregarLinea('Fecha estimada', fechaTexto(orden.fechaEstimada))
   agregarLinea('Presupuesto estimado', orden.presupuesto === null
     ? 'Pendiente'
     : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto))
+  agregarLinea('Total abonado', new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(orden.totalAbonado ?? 0))
+  const saldo = saldoFinanciero(orden.presupuesto, orden.totalAbonado ?? 0)
+  agregarLinea(saldo.etiqueta, saldo.valor)
+  if (abonos.length === 0) {
+    agregarLinea('Abonos registrados', 'Ninguno')
+  } else {
+    abonos.forEach(abono => agregarLinea(
+      `Abono · ${fechaHoraTexto(abono.creadoEn)}`,
+      `${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(abono.monto)} · ${abono.usuarioNombre}`,
+    ))
+  }
   if (orden.codigoSeguimiento) {
     agregarLinea('Código privado de seguimiento', orden.codigoSeguimiento)
     agregarLinea('Consulta en línea', urlSeguimiento)
@@ -509,6 +544,7 @@ function construirPdf(orden: Orden, urlSeguimiento: string) {
 export function Comprobante() {
   const { id } = useParams()
   const [orden, setOrden] = useState<Orden | null>(null)
+  const [abonos, setAbonos] = useState<Abono[] | null>(null)
   const [cargando, setCargando] = useState(true)
   const [aviso, setAviso] = useState('')
   const [creandoSeguimiento, setCreandoSeguimiento] = useState(false)
@@ -529,6 +565,27 @@ export function Comprobante() {
         setAviso('No se pudo cargar el comprobante. Verifica las reglas de Firestore y tu conexión.')
         setCargando(false)
       })
+  }, [id])
+
+  useEffect(() => {
+    if (!id) {
+      setAbonos([])
+      return
+    }
+    return onSnapshot(
+      query(collection(db, 'repairOrders', id, 'payments'), orderBy('creadoEn', 'desc')),
+      snapshot => {
+        setAbonos(snapshot.docs.map(documento => ({
+          id: documento.id,
+          ...documento.data({ serverTimestamps: 'estimate' }),
+        } as Abono)))
+      },
+      error => {
+        console.error(`No se pudieron cargar los abonos del comprobante ${id}.`, error)
+        setAbonos([])
+        setAviso('No se pudo cargar el historial de abonos. Verifica las reglas de Firestore.')
+      },
+    )
   }, [id])
 
   useEffect(() => {
@@ -579,7 +636,7 @@ export function Comprobante() {
 
   function descargarPdf() {
     if (!orden) return
-    construirPdf(orden, urlSeguimiento()).save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
+    construirPdf(orden, urlSeguimiento(), abonos ?? []).save(`${nombreArchivoSeguro(orden.equipo)}.pdf`)
   }
 
   async function enviarPorWhatsApp() {
@@ -590,7 +647,7 @@ export function Comprobante() {
     }
     const link = urlSeguimiento()
     const mensaje = `Hola, te comparto el comprobante ${orden.numero} para tu equipo ${orden.equipo}. Consulta el estado aquí: ${link}`
-    const pdf = construirPdf(orden, link)
+    const pdf = construirPdf(orden, link, abonos ?? [])
     const archivo = new File([pdf.output('blob')], `${nombreArchivoSeguro(orden.equipo)}.pdf`, { type: 'application/pdf' })
     const wa = numeroWhatsApp(orden.clienteTelefono)
     const urlWhatsApp = `https://wa.me/${wa}?text=${encodeURIComponent(mensaje)}`
@@ -611,7 +668,9 @@ export function Comprobante() {
 
   if (cargando) return <p>Cargando comprobante…</p>
   if (!orden) return <section className="grid gap-4"><p role="alert">{aviso || 'No se encontró la orden.'}</p><Link className="enlace" to="/ordenes">Volver a órdenes</Link></section>
+  if (abonos === null) return <p>Cargando comprobante…</p>
 
+  const saldo = saldoFinanciero(orden.presupuesto, orden.totalAbonado ?? 0)
   return (
     <section className="mx-auto grid max-w-2xl gap-4">
       <div className="no-print flex flex-wrap gap-3">
@@ -652,12 +711,24 @@ export function Comprobante() {
           <p><strong>Teléfono:</strong><br />{orden.clienteTelefono}</p>
           {orden.clienteCorreo && <p><strong>Correo:</strong><br />{orden.clienteCorreo}</p>}
           <p><strong>Equipo:</strong><br />{orden.equipo}</p>
-          <p><strong>Prioridad:</strong><br />{orden.prioridad}</p>
           <p className="sm:col-span-2"><strong>Falla reportada:</strong><br />{orden.falla}</p>
-          <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
           <p><strong>Presupuesto estimado:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
+          <p><strong>Total abonado:</strong><br />{new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(orden.totalAbonado ?? 0)}</p>
+          <p><strong>{saldo.etiqueta}:</strong><br />{saldo.valor}</p>
           {orden.codigoSeguimiento && <p className="sm:col-span-2"><strong>Código privado para consultar el estado:</strong><br /><span className="break-all font-mono">{orden.codigoSeguimiento}</span></p>}
         </div>
+        <section className="grid gap-2 border-t border-slate-600 pt-4">
+          <h2 className="font-semibold">Abonos registrados</h2>
+          {abonos.length === 0
+            ? <p className="text-sm text-slate-400">No se han registrado abonos.</p>
+            : <ol className="grid gap-2 text-sm">
+              {abonos.map(abono =>
+                <li key={abono.id} className="flex flex-wrap justify-between gap-2">
+                  <span>{new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(abono.monto)} · {abono.usuarioNombre}</span>
+                  <time className="text-slate-400">{fechaHoraTexto(abono.creadoEn)}</time>
+                </li>)}
+            </ol>}
+        </section>
         {orden.codigoSeguimiento && <p className="break-words text-sm text-slate-400">Consulta el estado de tu equipo en: {urlSeguimiento()}</p>}
         <footer className="border-t border-slate-600 pt-4 text-sm text-slate-400">
           Conserve este comprobante para consultar el estado de su equipo.

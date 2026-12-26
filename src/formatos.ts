@@ -22,6 +22,16 @@ export function nombreArchivoSeguro(titulo: string) {
 }
 
 export function nuevoCodigoSeguimiento() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()
+  const alfabeto = '23456789ABCDEFGHJKMNPQRSTVWXYZ'
+  const caracteres: string[] = []
+  while (caracteres.length < 12) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    for (const byte of bytes) {
+      if (byte >= 240) continue
+      caracteres.push(alfabeto[byte % alfabeto.length])
+      if (caracteres.length === 12) break
+    }
+  }
+  const codigo = caracteres.join('')
+  return `TP-${codigo.slice(0, 4)}-${codigo.slice(4, 8)}-${codigo.slice(8, 12)}`
 }

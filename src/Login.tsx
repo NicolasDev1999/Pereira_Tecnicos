@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth'
+import { Link } from 'react-router-dom'
 import { auth } from './firebase'
 
 export default function Login() {
@@ -31,6 +32,12 @@ export default function Login() {
         {aviso && <p role="alert" className="text-orange-300 text-sm">{aviso}</p>}
         <button className="boton" disabled={ocupado}>{ocupado ? 'Ingresando…' : 'Ingresar'}</button>
         <button type="button" className="text-sm text-slate-400 underline" onClick={recuperar}>Olvidé mi contraseña</button>
+        <div className="mt-2 grid gap-2 border-t border-white/10 pt-4">
+          <p className="text-center text-sm text-slate-400">¿Eres cliente?</p>
+          <Link to="/consulta" className="boton-secundario justify-center text-center">
+            Consultar estado de mi equipo
+          </Link>
+        </div>
       </form>
     </main>
   )

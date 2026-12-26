@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, where,
+  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
 } from 'firebase/firestore'
 import { db } from './firebase'
 import { useSesion } from './auth'
 import { codigoCliente, codigoCortoOrden, numeroWhatsApp } from './formatos'
+import FinanzasOrden from './FinanzasOrden'
 import FlujoOrden from './FlujoOrden'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
@@ -26,6 +27,7 @@ interface Orden {
   tecnicoNombre?: string | null
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
+  totalAbonado?: number
   creadoEn: Timestamp | Date
   actualizadoEn?: Timestamp | Date
   equipoRecibidoPorId?: string | null
@@ -52,6 +54,7 @@ interface ResumenOrden {
   prioridad: string
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
+  totalAbonado?: number
   creadoEn: Timestamp | Date
 }
 
@@ -176,7 +179,8 @@ function HistorialCustodia({ id, codigo }: { id: string; codigo: string }) {
 }
 
 function TarjetaOrden({
-  orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro, onConfirmarRecepcion,
+  orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro,
+  onConfirmarRecepcion, onGuardarPresupuesto, onRegistrarAbono,
 }: {
   orden: Orden
   registro?: RegistroTecnico
@@ -187,6 +191,8 @@ function TarjetaOrden({
   onCambiarEstado: (orden: Orden, estado: Estado, comentario: string) => Promise<void>
   onGuardarRegistro: (orden: Orden, nota: string, archivado: boolean) => Promise<void>
   onConfirmarRecepcion: (orden: Orden) => Promise<void>
+  onGuardarPresupuesto: (orden: Orden, valor: number | null) => Promise<boolean>
+  onRegistrarAbono: (orden: Orden, monto: number) => Promise<boolean>
 }) {
   const [comentario, setComentario] = useState('')
   const [nota, setNota] = useState(registro?.nota ?? '')
@@ -233,9 +239,17 @@ function TarjetaOrden({
           <p><strong>Prioridad:</strong><br />{orden.prioridad === 'alta' ? 'Alta' : 'Normal'}</p>
           <p><strong>Recibido:</strong><br />{fechaTexto(orden.creadoEn)}</p>
           <p><strong>Fecha estimada:</strong><br />{fechaTexto(orden.fechaEstimada)}</p>
-          <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
+          {!verHistorial && <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>}
           {verHistorial && <p><strong>Técnico asignado:</strong><br />{orden.tecnicoNombre || 'Sin asignar'}</p>}
         </div>
+
+        {verHistorial && <FinanzasOrden
+          ordenId={orden.id}
+          presupuesto={orden.presupuesto}
+          totalAbonado={orden.totalAbonado ?? 0}
+          ocupado={ocupado}
+          onGuardarPresupuesto={valor => onGuardarPresupuesto(orden, valor)}
+          onRegistrarAbono={monto => onRegistrarAbono(orden, monto)} />}
 
         <section className="grid gap-2 rounded-lg border border-orange-500/25 bg-orange-500/5 p-3">
           <p><strong>ID físico del equipo:</strong> <span className="font-mono font-bold text-orange-300">{codigoCortoOrden(orden.numero)}</span></p>
@@ -541,6 +555,81 @@ export default function Tecnico() {
     }
   }
 
+  async function guardarPresupuesto(orden: Orden, presupuesto: number | null) {
+    if (!user || !perfil || (!puedeVerTodas && (!esTecnico || !idsAsignados.has(orden.id)))) {
+      setAvisoAccion('No tienes permiso para editar el presupuesto de esta orden.')
+      return false
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    try {
+      await updateDoc(doc(db, 'repairOrders', orden.id), {
+        presupuesto,
+        actualizadoEn: serverTimestamp(),
+      })
+      setAvisoAccion(`Presupuesto de ${orden.numero} actualizado.`)
+      return true
+    } catch (error) {
+      console.error(`No se pudo actualizar el presupuesto de ${orden.numero}.`, error)
+      setAvisoAccion('No se pudo actualizar el presupuesto. Verifica las reglas de Firestore y tu conexión.')
+      return false
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  async function registrarAbono(orden: Orden, monto: number) {
+    if (!user || !perfil || (!puedeVerTodas && (!esTecnico || !idsAsignados.has(orden.id)))) {
+      setAvisoAccion('No tienes permiso para registrar abonos en esta orden.')
+      return false
+    }
+    if (!Number.isSafeInteger(monto) || monto <= 0) {
+      setAvisoAccion('El abono debe ser un valor mayor que cero, en pesos enteros.')
+      return false
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    try {
+      await runTransaction(db, async transaction => {
+        const ordenRef = doc(db, 'repairOrders', orden.id)
+        const abonoRef = doc(collection(db, 'repairOrders', orden.id, 'payments'))
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists()) throw new Error('La orden ya no existe.')
+        const actual = snapshot.data()
+        if (esTecnico && actual.tecnicoId !== user.uid) {
+          throw new Error('La orden ya no está asignada a tu usuario.')
+        }
+        const totalActual = actual.totalAbonado ?? 0
+        const totalNuevo = totalActual + monto
+        if (!Number.isSafeInteger(totalActual) || totalActual < 0 || !Number.isSafeInteger(totalNuevo)) {
+          throw new Error('El total abonado no es válido.')
+        }
+
+        transaction.update(ordenRef, {
+          totalAbonado: totalNuevo,
+          ultimoAbonoId: abonoRef.id,
+          actualizadoEn: serverTimestamp(),
+        })
+        transaction.set(abonoRef, {
+          monto,
+          usuarioId: user.uid,
+          usuarioNombre: perfil.nombre,
+          creadoEn: serverTimestamp(),
+        })
+      })
+      setAvisoAccion(`Abono de ${new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(monto)} registrado en ${orden.numero}.`)
+      return true
+    } catch (error) {
+      console.error(`No se pudo registrar el abono de la orden ${orden.numero}.`, error)
+      setAvisoAccion(error instanceof Error && error.message.startsWith('La ')
+        ? error.message
+        : 'No se pudo registrar el abono. Verifica las reglas de Firestore y tu conexión.')
+      return false
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
   async function guardarRegistro(orden: Orden, nota: string, archivado: boolean) {
     if (!user) {
       setAvisoAccion('La sesión no está disponible. Vuelve a iniciar sesión.')
@@ -568,6 +657,7 @@ export default function Tecnico() {
           prioridad: orden.prioridad,
           fechaEstimada: orden.fechaEstimada ?? null,
           presupuesto: orden.presupuesto ?? null,
+          totalAbonado: orden.totalAbonado ?? 0,
           creadoEn: orden.creadoEn,
         },
         actualizadoEn: serverTimestamp(),
@@ -659,7 +749,9 @@ export default function Tecnico() {
                 verHistorial={puedeVerTodas || (esTecnico === true && idsAsignados.has(orden.id))}
                 ocupado={ordenOcupada === orden.id}
                 onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro}
-                onConfirmarRecepcion={confirmarRecepcion} />)}
+                onConfirmarRecepcion={confirmarRecepcion}
+                onGuardarPresupuesto={guardarPresupuesto}
+                onRegistrarAbono={registrarAbono} />)}
           </div>}
     </section>
   )

@@ -68,7 +68,9 @@ service cloud.firestore {
         );
     }
     function codigoSeguimientoValido(codigo) {
-      return codigo is string && codigo.matches('^[A-F0-9]{32}$');
+      return codigo is string
+        && (codigo.matches('^[A-F0-9]{32}$')
+          || codigo.matches('^TP-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$'));
     }
     function estadoPublicoSincronizado(d, orderId) {
       return codigoSeguimientoValido(d.codigoSeguimiento)
@@ -117,7 +119,8 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'numero','clienteId','clienteNombre','clienteCorreo','clienteTelefono','equipo','falla',
           'tecnicoId','tecnicoNombre','estado','prioridad','fechaEstimada','presupuesto',
-          'searchTokens','creadoEn','actualizadoEn','ultimaHistoriaId','codigoSeguimiento'
+          'totalAbonado','ultimoAbonoId','searchTokens','creadoEn','actualizadoEn',
+          'ultimaHistoriaId','codigoSeguimiento'
         ])
         && d.numero is string
         && d.clienteId is string
@@ -130,10 +133,56 @@ service cloud.firestore {
         && d.prioridad in ['normal','alta']
         && (d.fechaEstimada == null || d.fechaEstimada is timestamp)
         && (d.presupuesto == null || d.presupuesto is int || d.presupuesto is float)
+        && d.totalAbonado == 0
+        && d.ultimoAbonoId == null
         && d.searchTokens is list
         && d.ultimaHistoriaId is string
         && codigoSeguimientoValido(d.codigoSeguimiento)
         && d.creadoEn == request.time && d.actualizadoEn == request.time;
+    }
+
+    function totalAbonado(d) {
+      return d.keys().hasAny(['totalAbonado']) ? d.totalAbonado : 0;
+    }
+    function presupuestoEditableValido() {
+      return (gestionaTaller() || (esTecnico() && resource.data.tecnicoId == request.auth.uid))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['presupuesto','actualizadoEn'])
+        && (request.resource.data.presupuesto == null
+          || ((request.resource.data.presupuesto is int || request.resource.data.presupuesto is float)
+            && request.resource.data.presupuesto >= totalAbonado(resource.data)))
+        && request.resource.data.actualizadoEn == request.time;
+    }
+    function abonoActualizadoValido(orderId) {
+      return (gestionaTaller() || (esTecnico() && resource.data.tecnicoId == request.auth.uid))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'totalAbonado','ultimoAbonoId','actualizadoEn'
+        ])
+        && request.resource.data.totalAbonado is int
+        && request.resource.data.totalAbonado > totalAbonado(resource.data)
+        && (request.resource.data.presupuesto == null
+          || request.resource.data.totalAbonado <= request.resource.data.presupuesto)
+        && request.resource.data.ultimoAbonoId is string
+        && request.resource.data.actualizadoEn == request.time
+        && existsAfter(/databases/$(db)/documents/repairOrders/$(orderId)/payments/$(request.resource.data.ultimoAbonoId))
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/payments/$(request.resource.data.ultimoAbonoId)).data.monto
+          == request.resource.data.totalAbonado - totalAbonado(resource.data)
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/payments/$(request.resource.data.ultimoAbonoId)).data.usuarioId == request.auth.uid
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/payments/$(request.resource.data.ultimoAbonoId)).data.usuarioNombre == perfil().nombre
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/payments/$(request.resource.data.ultimoAbonoId)).data.creadoEn == request.time;
+    }
+    function abonoValido(d, orderId, abonoId) {
+      return d.keys().hasOnly(['monto','usuarioId','usuarioNombre','creadoEn'])
+        && d.monto is int && d.monto > 0
+        && d.usuarioId == request.auth.uid
+        && d.usuarioNombre == perfil().nombre
+        && d.creadoEn == request.time
+        && exists(/databases/$(db)/documents/repairOrders/$(orderId))
+        && (gestionaTaller()
+          || (esTecnico()
+            && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid))
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.totalAbonado
+          == totalAbonado(get(/databases/$(db)/documents/repairOrders/$(orderId)).data) + d.monto
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.ultimoAbonoId == abonoId;
     }
 
     function historialValido(d) {
@@ -238,7 +287,7 @@ service cloud.firestore {
           && request.resource.data.resumen is map
           && request.resource.data.resumen.keys().hasOnly([
             'numero','clienteNombre','clienteCorreo','clienteTelefono','clienteId',
-            'equipo','falla','estado','prioridad','fechaEstimada','presupuesto','creadoEn'
+            'equipo','falla','estado','prioridad','fechaEstimada','presupuesto','totalAbonado','creadoEn'
           ])
           && request.resource.data.resumen.numero is string
           && request.resource.data.resumen.clienteNombre is string
@@ -253,6 +302,9 @@ service cloud.firestore {
           && (request.resource.data.resumen.presupuesto == null
             || request.resource.data.resumen.presupuesto is int
             || request.resource.data.resumen.presupuesto is float)
+          && (!request.resource.data.resumen.keys().hasAny(['totalAbonado'])
+            || request.resource.data.resumen.totalAbonado is int
+            || request.resource.data.resumen.totalAbonado is float)
           && request.resource.data.resumen.creadoEn is timestamp
           && request.resource.data.actualizadoEn == request.time
           && (!request.resource.data.archivado
@@ -300,6 +352,8 @@ service cloud.firestore {
         && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == null
         && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'recibido';
       allow update: if (gestionaTaller() && asignacionValida())
+        || presupuestoEditableValido()
+        || abonoActualizadoValido(orderId)
         || confirmacionRecepcionValida()
         || (gestionaTaller()
           && resource.data.estado in ['listo','no_reparable']
@@ -368,6 +422,13 @@ service cloud.firestore {
         allow get, list: if gestionaTaller()
           || (esTecnico() && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid);
         allow create: if custodiaValida(request.resource.data, orderId);
+        allow update, delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow get, list: if gestionaTaller()
+          || (esTecnico() && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid);
+        allow create: if activo() && abonoValido(request.resource.data, orderId, paymentId);
         allow update, delete: if false;
       }
     }

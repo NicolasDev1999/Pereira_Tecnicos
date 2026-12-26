@@ -28,12 +28,17 @@ export default function ConsultaPublica() {
   const [cargando, setCargando] = useState(false)
 
   async function buscar(valor: string) {
-    const codigoNormalizado = valor.replace(/[^a-f0-9]/gi, '').toUpperCase()
+    const codigoCompacto = valor.replace(/[^a-z0-9]/gi, '').toUpperCase()
+    const codigoNuevoValido = /^TP[23456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$/.test(codigoCompacto)
+    const codigoNormalizado = codigoNuevoValido
+      ? `TP-${codigoCompacto.slice(2, 6)}-${codigoCompacto.slice(6, 10)}-${codigoCompacto.slice(10, 14)}`
+      : codigoCompacto
     setCodigo(valor)
     setAviso('')
     setSeguimiento(null)
-    if (!/^[A-F0-9]{32}$/.test(codigoNormalizado)) {
-      setAviso('Ingresa el código de seguimiento de 32 caracteres que aparece en tu comprobante.')
+    if (!/^[A-F0-9]{32}$/.test(codigoNormalizado)
+      && !/^TP-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/.test(codigoNormalizado)) {
+      setAviso('Ingresa el código corto que aparece en tu comprobante, por ejemplo TP-7K3M-9V2R-5W8X.')
       return
     }
 
@@ -72,9 +77,9 @@ export default function ConsultaPublica() {
 
       <form onSubmit={enviar} className="panel grid gap-3">
         <label>Código de seguimiento
-          <input className="campo font-mono uppercase" required minLength={32} maxLength={36}
+          <input className="campo font-mono uppercase" required minLength={14} maxLength={36}
             autoComplete="off" value={codigo} onChange={e => setCodigo(e.target.value)}
-            placeholder="Ej.: 4A81C7..." />
+            placeholder="Ej.: TP-7K3M-9V2R-5W8X" />
         </label>
         <button className="boton" disabled={cargando}>
           {cargando ? 'Consultando…' : 'Consultar estado'}
