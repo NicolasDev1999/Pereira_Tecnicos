@@ -36,6 +36,14 @@ jobs:
           fi
           base_path="/${GITHUB_REPOSITORY#*/}/"
           npm run build -- --base "$base_path"
+          if grep -q 'src="/src/main.tsx"' dist/index.html; then
+            echo "The Pages artifact contains the source entrypoint instead of the compiled app."
+            exit 1
+          fi
+          if ! grep -q "$base_path" dist/index.html; then
+            echo "The compiled app does not use the expected Pages base path: $base_path"
+            exit 1
+          fi
           cp dist/index.html dist/404.html
         env:
           VITE_FIREBASE_API_KEY: ${{ vars.APIKEY }}
