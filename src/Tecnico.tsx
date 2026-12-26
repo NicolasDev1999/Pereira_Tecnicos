@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, where,
 } from 'firebase/firestore'
 import { db } from './firebase'
 import { useSesion } from './auth'
-import { codigoCliente, numeroWhatsApp } from './formatos'
+import { codigoCliente, codigoCortoOrden, numeroWhatsApp } from './formatos'
 import FlujoOrden from './FlujoOrden'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
@@ -28,6 +28,9 @@ interface Orden {
   presupuesto: number | null
   creadoEn: Timestamp | Date
   actualizadoEn?: Timestamp | Date
+  equipoRecibidoPorId?: string | null
+  equipoRecibidoPorNombre?: string | null
+  equipoRecibidoEn?: Timestamp | Date | null
 }
 
 interface RegistroTecnico {
@@ -59,6 +62,12 @@ interface Evento {
   usuarioNombre: string
   comentario: string
   creadoEn: Timestamp | Date
+}
+
+interface RegistroCustodia {
+  id: string
+  tecnicoNombre: string
+  recibidoEn: Timestamp | Date
 }
 
 const accionesPorEstado: Record<Estado, { estado: Estado; texto: string }[]> = {
@@ -133,114 +142,41 @@ function HistorialOrden({ id }: { id: string }) {
   )
 }
 
-function HerramientasAudio() {
-  const [frecuencia, setFrecuencia] = useState('440')
-  const [onda, setOnda] = useState<OscillatorType>('sine')
-  const [busquedaYoutube, setBusquedaYoutube] = useState('prueba de audio')
-  const [reproduciendo, setReproduciendo] = useState(false)
+function HistorialCustodia({ id, codigo }: { id: string; codigo: string }) {
+  const [registros, setRegistros] = useState<RegistroCustodia[] | null>(null)
   const [aviso, setAviso] = useState('')
-  const contextoRef = useRef<AudioContext | null>(null)
-  const osciladorRef = useRef<OscillatorNode | null>(null)
 
-  function detenerTono() {
-    osciladorRef.current?.stop()
-    osciladorRef.current?.disconnect()
-    osciladorRef.current = null
-    setReproduciendo(false)
-  }
-
-  async function reproducirTono() {
-    const hz = Number(frecuencia)
-    if (!Number.isFinite(hz) || hz < 20 || hz > 20000) {
-      setAviso('La frecuencia debe estar entre 20 y 20.000 Hz.')
-      return
-    }
-    if (typeof window.AudioContext === 'undefined') {
-      setAviso('Este navegador no permite generar tonos de prueba.')
-      return
-    }
-
-    detenerTono()
-    try {
-      const contexto = contextoRef.current ?? new AudioContext()
-      contextoRef.current = contexto
-      await contexto.resume()
-      const oscilador = contexto.createOscillator()
-      const volumen = contexto.createGain()
-      oscilador.type = onda
-      oscilador.frequency.setValueAtTime(hz, contexto.currentTime)
-      volumen.gain.setValueAtTime(0.05, contexto.currentTime)
-      oscilador.connect(volumen)
-      volumen.connect(contexto.destination)
-      oscilador.start()
-      osciladorRef.current = oscilador
-      setReproduciendo(true)
+  useEffect(() => onSnapshot(
+    query(collection(db, 'repairOrders', id, 'custody'), orderBy('recibidoEn', 'desc')),
+    snapshot => {
+      setRegistros(snapshot.docs.map(d => ({ id: d.id, ...d.data() } as RegistroCustodia)))
       setAviso('')
-    } catch (error) {
-      console.error('No se pudo reproducir el tono de prueba.', error)
-      setAviso('No se pudo iniciar el audio. Verifica el permiso de sonido del navegador.')
-    }
-  }
-
-  useEffect(() => () => {
-    osciladorRef.current?.stop()
-    osciladorRef.current?.disconnect()
-    const contexto = contextoRef.current
-    if (contexto && contexto.state !== 'closed') {
-      void contexto.close().catch(error => console.error('No se pudo cerrar el audio de prueba.', error))
-    }
-  }, [])
+    },
+    error => {
+      console.error(`No se pudo cargar la custodia de la orden ${id}.`, error)
+      setRegistros([])
+      setAviso('No se pudo cargar el registro de custodia.')
+    }), [id])
 
   return (
-    <section className="panel grid gap-4">
-      <div>
-        <p className="eyebrow">Diagnóstico</p>
-        <h2 className="mt-1 text-xl font-semibold">Herramientas de audio</h2>
-        <p className="mt-1 text-sm text-slate-400">Baja el volumen antes de probar. El tono se genera en este navegador.</p>
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="grid content-start gap-3">
-          <h3 className="font-medium">Generador de tonos</h3>
-          <label>Frecuencia (Hz)
-            <input className="campo" type="number" min="20" max="20000" step="1" value={frecuencia}
-              onChange={e => setFrecuencia(e.target.value)} />
-          </label>
-          <div className="flex flex-wrap gap-2" aria-label="Frecuencias de prueba">
-            {[100, 440, 1000, 5000].map(hz =>
-              <button key={hz} type="button" className="boton-secundario" onClick={() => setFrecuencia(String(hz))}>
-                {hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`}
-              </button>)}
-          </div>
-          <label>Forma de onda
-            <select className="campo" value={onda} onChange={e => setOnda(e.target.value as OscillatorType)}>
-              <option value="sine">Senoidal</option>
-              <option value="square">Cuadrada</option>
-              <option value="triangle">Triangular</option>
-              <option value="sawtooth">Diente de sierra</option>
-            </select>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="boton" disabled={reproduciendo} onClick={reproducirTono}>Reproducir tono</button>
-            <button type="button" className="boton-secundario" disabled={!reproduciendo} onClick={detenerTono}>Detener</button>
-          </div>
-        </div>
-        <form action="https://www.youtube.com/results" method="get" target="_blank" rel="noreferrer" className="grid content-start gap-3">
-          <h3 className="font-medium">Buscar pruebas en YouTube</h3>
-          <label htmlFor="busqueda-youtube">Consulta</label>
-          <input id="busqueda-youtube" className="campo mt-0" type="search" name="search_query"
-            value={busquedaYoutube} onChange={e => setBusquedaYoutube(e.target.value)}
-            placeholder="Ej. prueba de canales estéreo" />
-          <button type="submit" className="boton-secundario" disabled={!busquedaYoutube.trim()}>Buscar en YouTube</button>
-          <p className="text-sm text-slate-400">Abre los resultados de YouTube; no requiere API ni clave.</p>
-        </form>
-      </div>
-      {aviso && <p role="status" className="text-amber-300">{aviso}</p>}
-    </section>
+    <details className="border-t border-slate-700 pt-3">
+      <summary className="cursor-pointer text-sm font-medium text-orange-300">Registro de custodia</summary>
+      {aviso && <p role="status" className="mt-2 text-sm text-amber-300">{aviso}</p>}
+      {registros === null ? <p className="mt-2 text-sm text-slate-400">Cargando registros…</p>
+        : registros.length === 0 ? <p className="mt-2 text-sm text-slate-400">Aún no hay recepciones confirmadas.</p>
+          : <ol className="mt-3 grid gap-2">
+            {registros.map(registro =>
+              <li key={registro.id} className="border-l-2 border-orange-500/50 pl-3 text-sm">
+                <p>Equipo {codigo} recibido por {registro.tecnicoNombre}</p>
+                <p className="text-slate-400">{fechaHoraTexto(registro.recibidoEn)}</p>
+              </li>)}
+          </ol>}
+    </details>
   )
 }
 
 function TarjetaOrden({
-  orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro,
+  orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro, onConfirmarRecepcion,
 }: {
   orden: Orden
   registro?: RegistroTecnico
@@ -250,6 +186,7 @@ function TarjetaOrden({
   ocupado: boolean
   onCambiarEstado: (orden: Orden, estado: Estado, comentario: string) => Promise<void>
   onGuardarRegistro: (orden: Orden, nota: string, archivado: boolean) => Promise<void>
+  onConfirmarRecepcion: (orden: Orden) => Promise<void>
 }) {
   const [comentario, setComentario] = useState('')
   const [nota, setNota] = useState(registro?.nota ?? '')
@@ -268,6 +205,7 @@ function TarjetaOrden({
         <div>
           <h2 className="font-semibold">{orden.numero} · {orden.equipo}</h2>
           <p className="text-sm text-slate-400">{orden.clienteNombre} · {orden.clienteTelefono}</p>
+          <p className="mt-1 font-mono text-sm font-bold text-orange-300">ID de cinta: {codigoCortoOrden(orden.numero)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span>
@@ -298,6 +236,21 @@ function TarjetaOrden({
           <p><strong>Presupuesto:</strong><br />{orden.presupuesto === null ? 'Pendiente' : new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(orden.presupuesto)}</p>
           {verHistorial && <p><strong>Técnico asignado:</strong><br />{orden.tecnicoNombre || 'Sin asignar'}</p>}
         </div>
+
+        <section className="grid gap-2 rounded-lg border border-orange-500/25 bg-orange-500/5 p-3">
+          <p><strong>ID físico del equipo:</strong> <span className="font-mono font-bold text-orange-300">{codigoCortoOrden(orden.numero)}</span></p>
+          {orden.equipoRecibidoPorNombre && orden.equipoRecibidoEn
+            ? <p className="text-sm text-emerald-300">
+              Equipo recibido por {orden.equipoRecibidoPorNombre} · {fechaHoraTexto(orden.equipoRecibidoEn)}
+            </p>
+            : editable
+              ? <button type="button" className="boton justify-self-start" disabled={ocupado}
+                onClick={() => onConfirmarRecepcion(orden)}>
+                {ocupado ? 'Registrando…' : 'Confirmar que recibí este equipo'}
+              </button>
+              : orden.tecnicoId !== undefined && <p className="text-sm text-slate-400">El técnico aún no ha confirmado que recibió el equipo.</p>}
+          <p className="text-xs text-slate-400">Escribe el ID en una cinta removible y colócala en el estuche, no sobre el equipo.</p>
+        </section>
 
         {editable && acciones.length > 0 && <div className="grid gap-3 border-t border-slate-700 pt-3">
           <label>{acciones.some(accion => requiereDetalle(accion.estado))
@@ -347,6 +300,7 @@ function TarjetaOrden({
           </div>
         </details>}
         {verHistorial && abierta && <HistorialOrden id={orden.id} />}
+        {verHistorial && abierta && <HistorialCustodia id={orden.id} codigo={codigoCortoOrden(orden.numero)} />}
       </div>
     </details>
   )
@@ -420,6 +374,7 @@ export default function Tecnico() {
         if (!termino) return true
         return [
           orden.numero,
+          codigoCortoOrden(orden.numero),
           orden.clienteNombre,
           orden.clienteCorreo ?? '',
           orden.clienteTelefono,
@@ -430,6 +385,7 @@ export default function Tecnico() {
           orden.tecnicoNombre ?? '',
         ].some(valor => normalizar(valor).includes(termino))
       }
+      if (termino && normalizar(codigoCortoOrden(orden.numero)) === termino) return true
       const estaArchivada = registros?.[orden.id]?.archivado === true
       const entregada = orden.estado === 'entregado'
       if (pestana === 'asignadas' && (estaArchivada || entregada
@@ -441,6 +397,7 @@ export default function Tecnico() {
       if (!termino) return true
       return [
         orden.numero,
+        codigoCortoOrden(orden.numero),
         orden.clienteNombre,
         orden.clienteCorreo ?? '',
         orden.clienteTelefono,
@@ -542,6 +499,48 @@ export default function Tecnico() {
     }
   }
 
+  async function confirmarRecepcion(orden: Orden) {
+    if (!user || !perfil || !esTecnico) {
+      setAvisoAccion('Solo el técnico asignado puede confirmar la recepción del equipo.')
+      return
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    try {
+      await runTransaction(db, async transaction => {
+        const ordenRef = doc(db, 'repairOrders', orden.id)
+        const custodiaRef = doc(collection(db, 'repairOrders', orden.id, 'custody'))
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists() || snapshot.data().tecnicoId !== user.uid) {
+          throw new Error('La orden ya no está asignada a tu usuario.')
+        }
+        if (snapshot.data().equipoRecibidoPorId) {
+          throw new Error('La recepción del equipo ya fue confirmada.')
+        }
+        const recibidoEn = serverTimestamp()
+        transaction.update(ordenRef, {
+          equipoRecibidoPorId: user.uid,
+          equipoRecibidoPorNombre: perfil.nombre,
+          equipoRecibidoEn: recibidoEn,
+          actualizadoEn: serverTimestamp(),
+        })
+        transaction.set(custodiaRef, {
+          tecnicoId: user.uid,
+          tecnicoNombre: perfil.nombre,
+          recibidoEn,
+        })
+      })
+      setAvisoAccion(`Recepción del equipo ${codigoCortoOrden(orden.numero)} registrada.`)
+    } catch (error) {
+      console.error(`No se pudo confirmar la recepción del equipo ${orden.numero}.`, error)
+      setAvisoAccion(error instanceof Error && error.message.startsWith('La ')
+        ? error.message
+        : 'No se pudo confirmar la recepción. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
   async function guardarRegistro(orden: Orden, nota: string, archivado: boolean) {
     if (!user) {
       setAvisoAccion('La sesión no está disponible. Vuelve a iniciar sesión.')
@@ -608,12 +607,10 @@ export default function Tecnico() {
           <div className="panel border-yellow-500/30"><p className="eyebrow text-yellow-300">Pendientes de entrega</p><p className="mt-2 text-2xl font-bold">{(ordenes ?? []).filter(orden => ['listo', 'no_reparable'].includes(orden.estado)).length}</p></div>
         </div>}
 
-      <HerramientasAudio />
-
       <label>{esTecnico ? 'Buscar en tus órdenes y archivo' : 'Buscar en todas las órdenes'}
         <input className="campo" type="search" value={busqueda}
           onChange={e => setBusqueda(e.target.value)}
-          placeholder="Recibo, ID de cliente, nombre, teléfono, correo, equipo o falla" />
+          placeholder="ID de cinta, recibo, cliente, teléfono, correo, equipo o falla" />
       </label>
 
       {esTecnico && <div className="flex flex-wrap gap-2" role="tablist" aria-label="Órdenes del técnico">
@@ -661,7 +658,8 @@ export default function Tecnico() {
                 mostrarNotas={esTecnico === true}
                 verHistorial={puedeVerTodas || (esTecnico === true && idsAsignados.has(orden.id))}
                 ocupado={ordenOcupada === orden.id}
-                onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro} />)}
+                onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro}
+                onConfirmarRecepcion={confirmarRecepcion} />)}
           </div>}
     </section>
   )

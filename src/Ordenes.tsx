@@ -6,7 +6,7 @@ import {
 import { jsPDF } from 'jspdf'
 import { db } from './firebase'
 import { useSesion } from './auth'
-import { nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
+import { codigoCortoOrden, nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp } from './formatos'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 
 interface Cliente {
@@ -28,6 +28,9 @@ interface Orden {
   falla: string
   tecnicoId: string | null
   tecnicoNombre: string | null
+  equipoRecibidoPorId?: string | null
+  equipoRecibidoPorNombre?: string | null
+  equipoRecibidoEn?: Timestamp | null
   estado: EstadoOrden
   prioridad: string
   fechaEstimada: Timestamp | Date | null
@@ -198,12 +201,19 @@ export default function Ordenes() {
       setAviso('Solo se pueden asignar técnicos activos.')
       return
     }
+    if (orden.tecnicoId === (tecnico?.id ?? null)) {
+      setAviso('La orden ya está asignada a ese técnico.')
+      return
+    }
     setOrdenOcupada(orden.id)
     setAviso('')
     try {
       await updateDoc(doc(db, 'repairOrders', orden.id), {
         tecnicoId: tecnico?.id ?? null,
         tecnicoNombre: tecnico?.nombre ?? null,
+        equipoRecibidoPorId: null,
+        equipoRecibidoPorNombre: null,
+        equipoRecibidoEn: null,
         actualizadoEn: serverTimestamp(),
       })
       setAviso(tecnico ? `Orden asignada a ${tecnico.nombre}.` : 'Se quitó la asignación de técnico.')
@@ -289,6 +299,7 @@ export default function Ordenes() {
     const texto = normalizar(busqueda)
     const coincideBusqueda = !texto || [
       orden.numero,
+      codigoCortoOrden(orden.numero),
       orden.clienteNombre,
       orden.clienteTelefono,
       orden.equipo,
@@ -371,7 +382,7 @@ export default function Ordenes() {
         <div className="grid gap-3 md:grid-cols-[minmax(15rem,1fr)_auto]">
           <input className="campo mt-0" type="search" value={busqueda}
             onChange={evento => setBusqueda(evento.target.value)}
-            placeholder="Buscar recibo, cliente, técnico, equipo o falla" aria-label="Buscar órdenes" />
+            placeholder="Buscar ID de cinta, recibo, cliente, técnico, equipo o falla" aria-label="Buscar órdenes" />
           <div className="flex flex-wrap gap-2" aria-label="Filtrar por estado">
             {([
               ['todas', 'Todas'],
@@ -394,12 +405,13 @@ export default function Ordenes() {
             : <div className="table-shell">
               <table className="table-modern">
                 <thead><tr>
-                  <th>Número</th><th>Cliente</th><th>Equipo</th><th>Estado</th><th>Técnico</th><th>Fecha</th><th>Acciones</th>
+                  <th>ID cinta</th><th>Número</th><th>Cliente</th><th>Equipo</th><th>Estado</th><th>Técnico</th><th>Fecha</th><th>Acciones</th>
                 </tr></thead>
                 <tbody>{ordenesFiltradas.map(orden =>
                   <tr key={orden.id} className={orden.estado === 'esperando_repuesto'
                     ? 'fila-repuesto'
                     : orden.estado === 'no_reparable' ? 'fila-no-reparable' : ''}>
+                    <td className="font-mono font-bold text-orange-300">{codigoCortoOrden(orden.numero)}</td>
                     <td className="font-semibold">{orden.numero}</td>
                     <td>{orden.clienteNombre}</td>
                     <td>{orden.equipo}</td>
@@ -474,6 +486,7 @@ function construirPdf(orden: Orden, urlSeguimiento: string) {
   }
 
   agregarLinea('Fecha', fechaTexto(orden.creadoEn))
+  agregarLinea('ID corto para cinta', codigoCortoOrden(orden.numero))
   agregarLinea('Cliente', orden.clienteNombre)
   agregarLinea('ID cliente', `CLI-${orden.clienteId.toUpperCase()}`)
   agregarLinea('Teléfono', orden.clienteTelefono)
@@ -627,6 +640,9 @@ export function Comprobante() {
           <h1 className="text-2xl font-bold">Técnicos Pereira</h1>
           <p className="mt-1 text-slate-400">Comprobante de recepción de equipo</p>
           <p className="mt-3 text-xl font-semibold">{orden.numero}</p>
+          <p className="mt-2 rounded border border-orange-500/40 bg-orange-500/10 px-3 py-2 font-mono text-lg font-bold text-orange-300">
+            ID PARA LA CINTA: {codigoCortoOrden(orden.numero)}
+          </p>
         </header>
         <div className="grid gap-3 sm:grid-cols-2">
           <p><strong>Fecha de recepción:</strong><br />{fechaTexto(orden.creadoEn)}</p>

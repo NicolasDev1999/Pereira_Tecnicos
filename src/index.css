@@ -403,6 +403,78 @@ button:disabled {
   animation: panel-enter 320ms ease both;
 }
 
+.herramientas-audio {
+  position: relative;
+  min-height: calc(100vh - 4rem);
+  overflow: hidden;
+  border-radius: 1rem;
+  padding: 1rem;
+  background: transparent;
+}
+
+.app-shell {
+  position: relative;
+  isolation: isolate;
+}
+
+.app-shell > nav,
+.app-shell > main {
+  position: relative;
+  z-index: 1;
+}
+
+.app-spectrum-background {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  filter: blur(5px);
+  opacity: .32;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 20%, #06180d, transparent 75%);
+}
+
+.app-spectrum-background canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.herramientas-contenido {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.herramientas-panel {
+  border-color: rgb(25 255 117 / 20%);
+  background: rgb(3 16 9 / 78%);
+  backdrop-filter: blur(10px);
+}
+
+.herramientas-banda {
+  display: block;
+  border: 1px solid rgb(25 255 117 / 20%);
+  border-radius: .75rem;
+  background: rgb(3 18 10 / 72%);
+  padding: .8rem;
+  backdrop-filter: blur(8px);
+}
+
+.herramientas-contenido [role="tab"][aria-selected="true"] {
+  border-color: #fb923c;
+  background: rgb(249 115 22 / 14%);
+  color: #fed7aa;
+}
+
+.campo-range {
+  display: block;
+  width: 100%;
+  margin-top: .9rem;
+  accent-color: #fb923c;
+}
+
 @keyframes panel-enter {
   from {
     opacity: 0;

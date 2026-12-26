@@ -8,6 +8,10 @@ import Usuarios from './Usuarios'
 import Clientes from './Clientes'
 import Ordenes, { Comprobante } from './Ordenes'
 import Tecnico from './Tecnico'
+import ChatGeneral from './ChatGeneral'
+import ChatUnreadBadge from './ChatUnreadBadge'
+import Herramientas from './Herramientas'
+import { AudioSpectrumProvider, EspectroFondo } from './AudioSpectrum'
 import ConsultaPublica from './ConsultaPublica'
 import AlertasAdmin from './AlertasAdmin'
 import './index.css'
@@ -24,7 +28,9 @@ function App() {
   const tecnico = perfil.rol === 'tecnico'
   const puedeVerEstacionTecnica = recepcion || tecnico
   return (
-    <div className="min-h-screen md:flex">
+    <AudioSpectrumProvider>
+    <div className="app-shell min-h-screen md:flex">
+      <EspectroFondo />
       <nav className="flex flex-wrap items-center gap-3 border-b border-white/10 bg-black/30 p-4 backdrop-blur-xl md:w-64 md:flex-col md:items-stretch md:border-r md:border-b-0">
         <NavLink to="/" className="mb-3 flex items-center gap-3">
           <span className="brand-mark" aria-hidden="true">TP</span>
@@ -37,6 +43,16 @@ function App() {
         {recepcion && <NavLink to="/clientes" className="enlace">Clientes</NavLink>}
         {recepcion && <NavLink to="/ordenes" className="enlace">Órdenes</NavLink>}
         {puedeVerEstacionTecnica && <NavLink to="/tecnico" className="enlace">{tecnico ? 'Mis órdenes' : 'Estación técnica'}</NavLink>}
+        <NavLink to="/chat" className="enlace flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+            </svg>
+            Chat general
+          </span>
+          <ChatUnreadBadge />
+        </NavLink>
+        <NavLink to="/herramientas" className="enlace">Audio y YouTube</NavLink>
         {admin && <NavLink to="/usuarios" className="enlace">Usuarios</NavLink>}
         <button className="mt-2 text-left text-sm text-stone-400 hover:text-white md:mt-auto" onClick={() => signOut(auth)}>Cerrar sesión</button>
       </nav>
@@ -73,18 +89,31 @@ function App() {
                 <h2 className="mt-2 text-xl font-semibold">Estación técnica</h2>
                 <p className="mt-1 text-sm text-stone-400">Consulta el detalle y el historial de todas las órdenes.</p>
               </NavLink>}
+              <NavLink to="/herramientas" className="panel block hover:border-orange-400">
+                <p className="eyebrow">Diagnóstico</p>
+                <h2 className="mt-2 text-xl font-semibold">Audio y YouTube</h2>
+                <p className="mt-1 text-sm text-stone-400">Abre el ecualizador de audio o busca pistas de prueba en YouTube.</p>
+              </NavLink>
+              <NavLink to="/chat" className="panel block hover:border-orange-400">
+                <p className="eyebrow">Equipo de trabajo</p>
+                <h2 className="mt-2 text-xl font-semibold">Chat general</h2>
+                <p className="mt-1 text-sm text-stone-400">Comunícate en tiempo real con recepción, técnicos y administración.</p>
+              </NavLink>
             </section>
           } />
           <Route path="/clientes" element={recepcion ? <Clientes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes" element={recepcion ? <Ordenes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes/:id/comprobante" element={recepcion ? <Comprobante /> : <Navigate to="/" replace />} />
           <Route path="/tecnico" element={puedeVerEstacionTecnica ? <Tecnico /> : <Navigate to="/" replace />} />
+          <Route path="/chat" element={<ChatGeneral />} />
+          <Route path="/herramientas" element={<Herramientas />} />
           <Route path="/usuarios" element={admin ? <Usuarios /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </div>
       </main>
     </div>
+    </AudioSpectrumProvider>
   )
 }
 createRoot(document.getElementById('root')!).render(

@@ -11,6 +11,14 @@ service cloud.firestore {
     function esRecepcion() { return activo() && perfil().rol == 'recepcion'; }
     function esTecnico() { return activo() && perfil().rol == 'tecnico'; }
     function gestionaTaller() { return esAdmin() || esRecepcion(); }
+    function mensajeChatValido(d) {
+      return d.keys().hasOnly(['senderId','senderName','text','createdAt'])
+        && d.senderId == request.auth.uid
+        && d.senderName == perfil().nombre
+        && d.text is string
+        && d.text.size() > 0 && d.text.size() <= 1000
+        && d.createdAt == request.time;
+    }
     function estadosOrden() {
       return ['recibido','diagnostico','reparacion','esperando_repuesto','listo','no_reparable','entregado'];
     }
@@ -139,8 +147,14 @@ service cloud.firestore {
     }
 
     function asignacionValida() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tecnicoId','tecnicoNombre','actualizadoEn'])
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'tecnicoId','tecnicoNombre','equipoRecibidoPorId','equipoRecibidoPorNombre',
+          'equipoRecibidoEn','actualizadoEn'
+        ])
         && request.resource.data.actualizadoEn == request.time
+        && request.resource.data.equipoRecibidoPorId == null
+        && request.resource.data.equipoRecibidoPorNombre == null
+        && request.resource.data.equipoRecibidoEn == null
         && (
           (request.resource.data.tecnicoId == null && request.resource.data.tecnicoNombre == null)
           || (request.resource.data.tecnicoId is string
@@ -150,6 +164,56 @@ service cloud.firestore {
             && get(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId)).data.activo == true
             && get(/databases/$(db)/documents/users/$(request.resource.data.tecnicoId)).data.nombre == request.resource.data.tecnicoNombre)
         );
+    }
+    function confirmacionRecepcionValida() {
+      return esTecnico()
+        && resource.data.tecnicoId == request.auth.uid
+        && (!resource.data.keys().hasAny(['equipoRecibidoPorId'])
+          || resource.data.equipoRecibidoPorId == null)
+        && (!resource.data.keys().hasAny(['equipoRecibidoPorNombre'])
+          || resource.data.equipoRecibidoPorNombre == null)
+        && (!resource.data.keys().hasAny(['equipoRecibidoEn'])
+          || resource.data.equipoRecibidoEn == null)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'equipoRecibidoPorId','equipoRecibidoPorNombre','equipoRecibidoEn','actualizadoEn'
+        ])
+        && request.resource.data.equipoRecibidoPorId == request.auth.uid
+        && request.resource.data.equipoRecibidoPorNombre == perfil().nombre
+        && request.resource.data.equipoRecibidoEn == request.time
+        && request.resource.data.actualizadoEn == request.time;
+    }
+    function custodiaValida(d, orderId) {
+      return esTecnico()
+        && d.keys().hasOnly(['tecnicoId','tecnicoNombre','recibidoEn'])
+        && d.tecnicoId == request.auth.uid
+        && d.tecnicoNombre == perfil().nombre
+        && d.recibidoEn == request.time
+        && exists(/databases/$(db)/documents/repairOrders/$(orderId))
+        && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.equipoRecibidoPorId == request.auth.uid
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.equipoRecibidoPorNombre == perfil().nombre
+        && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)).data.equipoRecibidoEn == request.time;
+    }
+
+    match /employeeChatMessages/{messageId} {
+      allow get, list: if activo();
+      allow create: if activo() && mensajeChatValido(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /employeeChatReadStates/{uid} {
+      allow get: if activo() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if activo()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastReadAt'])
+        && request.resource.data.lastReadAt == request.time;
+      allow update: if activo()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReadAt'])
+        && request.resource.data.keys().hasOnly(['lastReadAt'])
+        && request.resource.data.lastReadAt == request.time;
+      allow delete: if false;
     }
 
     match /users/{uid} {
@@ -236,6 +300,7 @@ service cloud.firestore {
         && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoAnterior == null
         && getAfter(/databases/$(db)/documents/repairOrders/$(orderId)/history/$(request.resource.data.ultimaHistoriaId)).data.estadoNuevo == 'recibido';
       allow update: if (gestionaTaller() && asignacionValida())
+        || confirmacionRecepcionValida()
         || (gestionaTaller()
           && resource.data.estado in ['listo','no_reparable']
           && request.resource.data.estado == 'entregado'
@@ -296,6 +361,13 @@ service cloud.firestore {
                 || alertaAdminSincronizada(
                   historyId, orderId, request.resource.data.estadoAnterior, 'entregado')))
           );
+        allow update, delete: if false;
+      }
+
+      match /custody/{receiptId} {
+        allow get, list: if gestionaTaller()
+          || (esTecnico() && get(/databases/$(db)/documents/repairOrders/$(orderId)).data.tecnicoId == request.auth.uid);
+        allow create: if custodiaValida(request.resource.data, orderId);
         allow update, delete: if false;
       }
     }

@@ -2,6 +2,11 @@ export function codigoCliente(id: string) {
   return `CLI-${id.toUpperCase()}`
 }
 
+export function codigoCortoOrden(numero: string) {
+  const partes = /^REP-(\d{4})-(\d+)$/.exec(numero)
+  return partes ? `${partes[1].slice(-2)}-${partes[2]}` : numero
+}
+
 export function numeroWhatsApp(telefono: string) {
   const digitos = telefono.replace(/\D/g, '')
   return digitos.length === 10 ? `57${digitos}` : digitos
