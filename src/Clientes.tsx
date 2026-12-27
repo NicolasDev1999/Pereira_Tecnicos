@@ -9,17 +9,21 @@ interface Cliente {
   id: string
   nombre: string
   telefono: string
+  telefonoClave?: string
   correo: string
   direccion: string
 }
 
 const formularioInicial = { nombre: '', telefono: '', correo: '', direccion: '' }
+type FormularioCliente = typeof formularioInicial
 const CLIENTES_POR_PAGINA = 20
 
 export default function Clientes() {
   const { perfil } = useSesion()
   const [clientes, setClientes] = useState<Cliente[] | null>(null)
   const [formulario, setFormulario] = useState(formularioInicial)
+  const [clienteEditando, setClienteEditando] = useState<Cliente | null>(null)
+  const [formularioEdicion, setFormularioEdicion] = useState<FormularioCliente>(formularioInicial)
   const [busqueda, setBusqueda] = useState('')
   const [aviso, setAviso] = useState('')
   const [ocupado, setOcupado] = useState(false)
@@ -107,6 +111,75 @@ export default function Clientes() {
     }
   }
 
+  function iniciarEdicion(cliente: Cliente) {
+    setClienteEditando(cliente)
+    setFormularioEdicion({
+      nombre: cliente.nombre,
+      telefono: cliente.telefono,
+      correo: cliente.correo ?? '',
+      direccion: cliente.direccion ?? '',
+    })
+    setAviso('')
+  }
+
+  async function actualizarCliente(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    if (!clienteEditando || perfil?.rol !== 'admin') return
+    const telefonoClave = formularioEdicion.telefono.replace(/\D/g, '')
+    if (telefonoClave.length < 7 || telefonoClave.length > 15) {
+      setAviso('El teléfono debe tener entre 7 y 15 dígitos.')
+      return
+    }
+
+    setOcupado(true)
+    setAviso('')
+    const clienteRef = doc(db, 'customers', clienteEditando.id)
+    const claveAnterior = clienteEditando.telefonoClave ?? clienteEditando.telefono.replace(/\D/g, '')
+    const claveAnteriorRef = doc(db, 'customerKeys', claveAnterior)
+    const claveNuevaRef = doc(db, 'customerKeys', telefonoClave)
+    try {
+      await runTransaction(db, async transaction => {
+        const clienteSnapshot = await transaction.get(clienteRef)
+        const anteriorSnapshot = await transaction.get(claveAnteriorRef)
+        const nuevaSnapshot = telefonoClave === claveAnterior
+          ? anteriorSnapshot
+          : await transaction.get(claveNuevaRef)
+        if (!clienteSnapshot.exists()) throw new Error('El cliente ya no existe.')
+        if (anteriorSnapshot.exists() && anteriorSnapshot.data().customerId !== clienteEditando.id) {
+          throw new Error('La clave telefónica actual pertenece a otro cliente. No se modificó ningún dato.')
+        }
+        if (nuevaSnapshot.exists() && nuevaSnapshot.data().customerId !== clienteEditando.id) {
+          throw new Error('Ya existe otro cliente registrado con ese teléfono.')
+        }
+
+        const ahora = serverTimestamp()
+        transaction.update(clienteRef, {
+          nombre: formularioEdicion.nombre.trim(),
+          telefono: formularioEdicion.telefono.trim(),
+          telefonoClave,
+          correo: formularioEdicion.correo.trim(),
+          direccion: formularioEdicion.direccion.trim(),
+          actualizadoEn: ahora,
+        })
+        if (claveAnterior !== telefonoClave && anteriorSnapshot.exists()) {
+          transaction.delete(claveAnteriorRef)
+        }
+        if (!nuevaSnapshot.exists()) {
+          transaction.set(claveNuevaRef, { customerId: clienteEditando.id })
+        }
+      })
+      setAviso(`Datos de ${formularioEdicion.nombre.trim()} actualizados. Las órdenes existentes conservan sus datos históricos hasta corregirlas individualmente.`)
+      setClienteEditando(null)
+    } catch (error) {
+      console.error(`No se pudo actualizar el cliente ${clienteEditando.id}.`, error)
+      setAviso(error instanceof Error
+        ? error.message
+        : 'No se pudo actualizar el cliente. Verifica las reglas de Firestore y tu conexión.')
+    } finally {
+      setOcupado(false)
+    }
+  }
+
   return (
     <section className="grid gap-5">
       <div>
@@ -138,6 +211,32 @@ export default function Clientes() {
 
       {aviso && <p role="status" className="text-orange-300">{aviso}</p>}
 
+      {clienteEditando && <form onSubmit={actualizarCliente} className="panel grid gap-3 md:grid-cols-2">
+        <div className="md:col-span-2 flex items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">Editar {clienteEditando.nombre}</h2>
+          <button type="button" className="text-sm underline" disabled={ocupado} onClick={() => setClienteEditando(null)}>Cancelar</button>
+        </div>
+        <label>Nombre
+          <input className="campo" required minLength={2} value={formularioEdicion.nombre}
+            onChange={evento => setFormularioEdicion({ ...formularioEdicion, nombre: evento.target.value })} />
+        </label>
+        <label>Teléfono
+          <input className="campo" type="tel" required value={formularioEdicion.telefono}
+            onChange={evento => setFormularioEdicion({ ...formularioEdicion, telefono: evento.target.value })} />
+        </label>
+        <label>Correo
+          <input className="campo" type="email" value={formularioEdicion.correo}
+            onChange={evento => setFormularioEdicion({ ...formularioEdicion, correo: evento.target.value })} />
+        </label>
+        <label>Dirección
+          <input className="campo" value={formularioEdicion.direccion}
+            onChange={evento => setFormularioEdicion({ ...formularioEdicion, direccion: evento.target.value })} />
+        </label>
+        <button className="boton md:col-span-2" disabled={ocupado}>
+          {ocupado ? 'Guardando…' : 'Guardar cambios del cliente'}
+        </button>
+      </form>}
+
       <div className="panel grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold">Clientes registrados</h2>
@@ -156,8 +255,11 @@ export default function Clientes() {
                   <td>{formatearTelefono(cliente.telefono)}</td>
                   <td>{cliente.correo || '—'}</td>
                   {perfil?.rol === 'admin' && <td>
+                    <button className="mr-3 text-sm text-orange-300 underline disabled:opacity-40"
+                      disabled={ocupado || Boolean(eliminandoId)}
+                      onClick={() => iniciarEdicion(cliente)}>Editar</button>
                     <button className="text-sm text-red-300 underline disabled:opacity-40"
-                      disabled={Boolean(eliminandoId)}
+                      disabled={Boolean(eliminandoId) || ocupado}
                       onClick={() => void borrarCliente(cliente)}>
                       {eliminandoId === cliente.id ? 'Eliminando…' : 'Eliminar'}
                     </button>

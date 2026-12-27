@@ -16,6 +16,7 @@ import ConsultaPublica from './ConsultaPublica'
 import AlertasAdmin from './AlertasAdmin'
 import ArchivoOrdenes from './ArchivoOrdenes'
 import DashboardAdmin from './DashboardAdmin'
+import EditarOrdenAdmin from './EditarOrdenAdmin'
 import './index.css'
 
 function App() {
@@ -33,32 +34,39 @@ function App() {
     <AudioSpectrumProvider>
     <div className="app-shell min-h-screen md:flex">
       <EspectroFondo />
-      <nav className="flex flex-wrap items-center gap-3 border-b border-white/10 bg-black/30 p-4 backdrop-blur-xl md:w-64 md:flex-col md:items-stretch md:border-r md:border-b-0">
-        <NavLink to="/" className="mb-3 flex items-center gap-3">
-          <span className="brand-mark" aria-hidden="true">TP</span>
-          <span className="grid">
-            <strong className="text-sm tracking-wide">Técnicos Pereira</strong>
-            <span className="text-xs text-stone-500">Servicio técnico de audio</span>
-          </span>
-        </NavLink>
-        <NavLink to="/" className="enlace">Inicio</NavLink>
-        {recepcion && <NavLink to="/clientes" className="enlace">Clientes</NavLink>}
-        {recepcion && <NavLink to="/ordenes" className="enlace">Órdenes</NavLink>}
-        {recepcion && <NavLink to="/archivo" className="enlace">Archivo</NavLink>}
-        {admin && <NavLink to="/dashboard" className="enlace">Estadísticas</NavLink>}
-        {puedeVerEstacionTecnica && <NavLink to="/tecnico" className="enlace">{tecnico ? 'Mis órdenes' : 'Estación técnica'}</NavLink>}
-        <NavLink to="/chat" className="enlace flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2">
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
-            </svg>
-            Chat general
-          </span>
-          <ChatUnreadBadge />
-        </NavLink>
-        <NavLink to="/herramientas" className="enlace">Audio y YouTube</NavLink>
-        {admin && <NavLink to="/usuarios" className="enlace">Usuarios</NavLink>}
-        <button className="mt-2 text-left text-sm text-stone-400 hover:text-white md:mt-auto" onClick={() => signOut(auth)}>Cerrar sesión</button>
+      <nav aria-label="Navegación principal" className="sticky top-0 z-30 flex flex-col gap-2 border-b border-white/10 bg-[#101010]/95 p-3 shadow-lg shadow-black/30 backdrop-blur-xl md:h-screen md:w-64 md:shrink-0 md:gap-4 md:self-start md:overflow-y-auto md:border-r md:border-b-0 md:p-4">
+        <div className="flex items-center justify-between gap-3 md:justify-start">
+          <NavLink to="/" className="flex min-w-0 items-center gap-3">
+            <span className="brand-mark" aria-hidden="true">TP</span>
+            <span className="grid min-w-0">
+              <strong className="truncate text-sm tracking-wide">Técnicos Pereira</strong>
+              <span className="truncate text-xs text-stone-400">Servicio técnico de audio</span>
+            </span>
+          </NavLink>
+          <button className="shrink-0 rounded-lg px-2 py-2 text-xs font-semibold text-stone-300 hover:bg-white/10 hover:text-white md:hidden"
+            onClick={() => signOut(auth)}>Salir</button>
+        </div>
+        <div className="flex min-w-0 gap-1 overflow-x-auto overscroll-x-contain pb-1 md:flex-1 md:flex-col md:gap-2 md:overflow-x-visible md:overflow-y-auto md:pb-0">
+          <NavLink to="/" className="enlace shrink-0 whitespace-nowrap md:shrink">Inicio</NavLink>
+          {recepcion && <NavLink to="/clientes" className="enlace shrink-0 whitespace-nowrap md:shrink">Clientes</NavLink>}
+          {recepcion && <NavLink to="/ordenes" className="enlace shrink-0 whitespace-nowrap md:shrink">Órdenes</NavLink>}
+          {recepcion && <NavLink to="/archivo" className="enlace shrink-0 whitespace-nowrap md:shrink">Archivo</NavLink>}
+          {admin && <NavLink to="/dashboard" className="enlace shrink-0 whitespace-nowrap md:shrink">Estadísticas</NavLink>}
+          {puedeVerEstacionTecnica && <NavLink to="/tecnico" className="enlace shrink-0 whitespace-nowrap md:shrink">{tecnico ? 'Mis órdenes' : 'Estación técnica'}</NavLink>}
+          <NavLink to="/chat" className="enlace flex shrink-0 items-center justify-between gap-3 whitespace-nowrap md:shrink">
+            <span className="flex items-center gap-2">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+              </svg>
+              Chat general
+            </span>
+            <ChatUnreadBadge />
+          </NavLink>
+          <NavLink to="/herramientas" className="enlace shrink-0 whitespace-nowrap md:shrink">Audio y YouTube</NavLink>
+          {admin && <NavLink to="/usuarios" className="enlace shrink-0 whitespace-nowrap md:shrink">Usuarios</NavLink>}
+        </div>
+        <button className="mt-auto hidden rounded-lg px-3 py-2 text-left text-sm text-stone-400 hover:bg-white/10 hover:text-white md:block"
+          onClick={() => signOut(auth)}>Cerrar sesión</button>
       </nav>
       <main className="flex-1 p-4 md:p-8">
         <div className="page-enter mx-auto max-w-screen-2xl">
@@ -117,6 +125,7 @@ function App() {
           } />
           <Route path="/clientes" element={recepcion ? <Clientes /> : <Navigate to="/" replace />} />
           <Route path="/ordenes" element={recepcion ? <Ordenes /> : <Navigate to="/" replace />} />
+          <Route path="/ordenes/:id/editar" element={admin ? <EditarOrdenAdmin /> : <Navigate to="/" replace />} />
           <Route path="/archivo" element={recepcion ? <ArchivoOrdenes /> : <Navigate to="/" replace />} />
           <Route path="/dashboard" element={admin ? <DashboardAdmin /> : <Navigate to="/" replace />} />
           <Route path="/ordenes/:id/comprobante" element={recepcion ? <Comprobante /> : <Navigate to="/" replace />} />

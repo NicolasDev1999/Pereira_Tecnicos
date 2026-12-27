@@ -10,6 +10,7 @@ import { db } from './firebase'
 import { useSesion } from './auth'
 import {
   codigoCortoOrden, formatearCOP, formatearTelefono, nombreArchivoSeguro, nuevoCodigoSeguimiento, numeroWhatsApp,
+  tokensBusqueda,
 } from './formatos'
 import { CLASES_ESTADO, ETIQUETAS_ESTADO, type EstadoOrden } from './estados'
 import { eliminarOrden as eliminarOrdenCompleta } from './eliminaciones'
@@ -49,6 +50,7 @@ interface Orden {
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
   totalAbonado?: number
+  garantiaActiva?: boolean
   creadoEn: Timestamp | Date
 }
 
@@ -113,11 +115,6 @@ function saldoFinanciero(presupuesto: number | null, totalAbonado: number) {
     etiqueta: saldo < 0 ? 'Excedente abonado' : 'Saldo pendiente',
     valor: formatearCOP(Math.abs(saldo)),
   }
-}
-
-function tokensDe(texto: string) {
-  return [...new Set(texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .split(/\s+/).filter(palabra => palabra.length > 1))]
 }
 
 function normalizar(texto: string) {
@@ -255,7 +252,7 @@ export default function Ordenes() {
           presupuesto,
           totalAbonado: 0,
           ultimoAbonoId: null,
-          searchTokens: tokensDe(`${numero} ${cliente.nombre} ${cliente.telefono} ${fallaResumen}`),
+          searchTokens: tokensBusqueda(`${numero} ${cliente.nombre} ${cliente.telefono} ${fallaResumen}`),
           creadoEn: ahora,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
@@ -331,7 +328,7 @@ export default function Ordenes() {
     const historialRef = doc(collection(db, 'repairOrders', orden.id, 'history'))
     const alertaRef = doc(db, 'adminNotifications', historialRef.id)
     try {
-      await runTransaction(db, async transaction => {
+      const fueGarantia = await runTransaction(db, async transaction => {
         const snapshot = await transaction.get(ordenRef)
         if (!snapshot.exists() || !['listo', 'no_reparable'].includes(snapshot.data().estado)) {
           throw new Error('La orden debe estar lista o marcada como no reparable para registrar su devolución.')
@@ -339,12 +336,15 @@ export default function Ordenes() {
         const actual = snapshot.data()
         const presupuestoActual = typeof actual.presupuesto === 'number' ? actual.presupuesto : null
         const totalAbonado = typeof actual.totalAbonado === 'number' ? actual.totalAbonado : 0
-        if (presupuestoActual === null || !Number.isFinite(presupuestoActual)) {
-          throw new Error('Antes de entregar, registra el presupuesto total de la orden.')
-        }
-        if (!Number.isFinite(totalAbonado) || totalAbonado < presupuestoActual) {
-          const faltante = Math.max(0, presupuestoActual - totalAbonado)
-          throw new Error(`No se puede entregar: falta pagar ${formatearCOP(faltante)}.`)
+        const entregaGarantia = actual.garantiaActiva === true
+        if (!entregaGarantia) {
+          if (presupuestoActual === null || !Number.isFinite(presupuestoActual)) {
+            throw new Error('Antes de entregar, registra el presupuesto total de la orden.')
+          }
+          if (!Number.isFinite(totalAbonado) || totalAbonado < presupuestoActual) {
+            const faltante = Math.max(0, presupuestoActual - totalAbonado)
+            throw new Error(`No se puede entregar: falta pagar ${formatearCOP(faltante)}.`)
+          }
         }
         const estadoAnterior = actual.estado as EstadoOrden
         const ahora = serverTimestamp()
@@ -354,13 +354,16 @@ export default function Ordenes() {
           entregadoEn: ahora,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
+          garantiaActiva: false,
         })
         transaction.set(historialRef, {
           estadoAnterior,
           estadoNuevo: 'entregado',
           usuarioId: user.uid,
           usuarioNombre: perfil.nombre,
-          comentario: 'Entrega registrada en recepción.',
+          comentario: entregaGarantia
+            ? 'Entrega de garantía registrada. Se conserva el pago original; no se genera un cobro duplicado.'
+            : 'Entrega registrada en recepción.',
           creadoEn: ahora,
         })
         if (codigoSeguimiento) {
@@ -388,8 +391,11 @@ export default function Ordenes() {
             atendida: false,
           })
         }
+        return entregaGarantia
       })
-      setAviso(`La orden ${orden.numero} quedó marcada como entregada.`)
+      setAviso(fueGarantia
+        ? `La garantía de ${orden.numero} quedó entregada sin volver a cobrar el pago original.`
+        : `La orden ${orden.numero} quedó marcada como entregada.`)
     } catch (error) {
       console.error('No se pudo registrar la entrega.', error)
       if (error instanceof Error && (
@@ -399,7 +405,7 @@ export default function Ordenes() {
       )) {
         setAviso(error.message)
       } else if (error instanceof FirebaseError && error.code === 'permission-denied') {
-        setAviso('Firestore rechazó la entrega. Verifica que el técnico haya marcado la orden como lista, que el pago cubra el presupuesto y que hayas publicado las reglas actuales.')
+        setAviso('Firestore rechazó la entrega. Verifica que la orden esté lista, que el pago cubra el presupuesto o que la marca de garantía esté activa, y que hayas publicado las reglas actuales.')
       } else if (error instanceof FirebaseError) {
         setAviso(`No se pudo completar la entrega (Firebase: ${error.code}). Comprueba la conexión e inténtalo de nuevo.`)
       } else {
@@ -432,6 +438,7 @@ export default function Ordenes() {
           entregadoEn: null,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
+          garantiaActiva: true,
         })
         transaction.set(historialRef, {
           estadoAnterior: 'entregado',
@@ -720,7 +727,10 @@ export default function Ordenes() {
                     <td className="font-semibold">{orden.numero}</td>
                     <td>{orden.clienteNombre}</td>
                     <td>{orden.equipo}</td>
-                    <td><span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span></td>
+                            <td className="space-y-1">
+                              <span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span>
+                              {orden.garantiaActiva && <span className="badge badge--yellow block w-fit">Garantía en curso</span>}
+                            </td>
                     <td>
                       {tecnicos === null ? 'Cargando…' : <select className="campo min-w-40" aria-label={`Técnico para ${orden.numero}`}
                         disabled={ordenOcupada === orden.id}
@@ -737,10 +747,13 @@ export default function Ordenes() {
                     <td>
                       <div className="grid justify-items-start gap-2">
                         <Link className="text-orange-300 underline" to={`/ordenes/${orden.id}/comprobante`}>Comprobante</Link>
+                        {perfil?.rol === 'admin' && <Link className="text-orange-300 underline" to={`/ordenes/${orden.id}/editar`}>Corregir datos</Link>}
                         {(orden.estado === 'listo' || orden.estado === 'no_reparable') && (
                           <button className="text-left text-sm text-orange-300 underline" disabled={ordenOcupada === orden.id}
                             onClick={() => void marcarEntregada(orden)}>
-                            {orden.estado === 'no_reparable' ? 'Registrar devolución' : 'Marcar entregada'}
+                            {orden.garantiaActiva
+                              ? 'Entregar garantía'
+                              : orden.estado === 'no_reparable' ? 'Registrar devolución' : 'Marcar entregada'}
                           </button>
                         )}
                         {orden.estado === 'entregado' && (

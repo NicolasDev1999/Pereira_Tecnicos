@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
+  collection, doc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, where,
 } from 'firebase/firestore'
 import { db } from './firebase'
 import { useSesion } from './auth'
@@ -41,6 +41,7 @@ interface Orden {
   fechaEstimada: Timestamp | Date | null
   presupuesto: number | null
   totalAbonado?: number
+  garantiaActiva?: boolean
   creadoEn: Timestamp | Date
   actualizadoEn?: Timestamp | Date
   equipoRecibidoPorId?: string | null
@@ -200,7 +201,7 @@ function HistorialCustodia({ id, codigo }: { id: string; codigo: string }) {
 
 function TarjetaOrden({
   orden, registro, editable, mostrarNotas, verHistorial, ocupado, onCambiarEstado, onGuardarRegistro,
-  onConfirmarRecepcion, onGuardarPresupuesto, onRegistrarAbono,
+  onConfirmarRecepcion, onGuardarPresupuesto, onRegistrarAbono, onEditarAbono, mostrarPagos, esAdmin,
 }: {
   orden: Orden
   registro?: RegistroTecnico
@@ -213,6 +214,9 @@ function TarjetaOrden({
   onConfirmarRecepcion: (orden: Orden) => Promise<void>
   onGuardarPresupuesto: (orden: Orden, valor: number | null) => Promise<boolean>
   onRegistrarAbono: (orden: Orden, monto: number, tipo: TipoPago) => Promise<boolean>
+  onEditarAbono: (orden: Orden, abonoId: string, monto: number) => Promise<boolean>
+  mostrarPagos: boolean
+  esAdmin: boolean
 }) {
   const [comentario, setComentario] = useState('')
   const [nota, setNota] = useState(registro?.nota ?? '')
@@ -235,6 +239,7 @@ function TarjetaOrden({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className={`badge ${CLASES_ESTADO[orden.estado]}`}>{ETIQUETAS_ESTADO[orden.estado]}</span>
+          {orden.garantiaActiva && <span className="badge badge--yellow">Garantía en curso</span>}
           <span className="text-slate-400">{archivado ? 'Archivada' : 'Ver detalles'}</span>
         </div>
       </summary>
@@ -279,8 +284,11 @@ function TarjetaOrden({
           presupuesto={orden.presupuesto}
           totalAbonado={orden.totalAbonado ?? 0}
           ocupado={ocupado}
+          mostrarPagos={mostrarPagos}
+          esAdmin={esAdmin}
           onGuardarPresupuesto={valor => onGuardarPresupuesto(orden, valor)}
-          onRegistrarAbono={(monto, tipo) => onRegistrarAbono(orden, monto, tipo)} />}
+          onRegistrarAbono={(monto, tipo) => onRegistrarAbono(orden, monto, tipo)}
+          onEditarAbono={(abonoId, monto) => onEditarAbono(orden, abonoId, monto)} />}
 
         <section className="grid gap-2 rounded-lg border border-orange-500/25 bg-orange-500/5 p-3">
           <p><strong>ID físico del equipo:</strong> <span className="font-mono font-bold text-orange-300">{codigoCortoOrden(orden.numero)}</span></p>
@@ -611,18 +619,61 @@ export default function Tecnico() {
       setAvisoAccion('No tienes permiso para editar el presupuesto de esta orden.')
       return false
     }
+    if (esTecnico && orden.estado === 'entregado') {
+      setAvisoAccion('No puedes cambiar el estimado de una orden entregada.')
+      return false
+    }
     setOrdenOcupada(orden.id)
     setAvisoAccion('')
+    const ordenRef = doc(db, 'repairOrders', orden.id)
+    const alertaRef = doc(collection(db, 'adminNotifications'))
     try {
-      await updateDoc(doc(db, 'repairOrders', orden.id), {
-        presupuesto,
-        actualizadoEn: serverTimestamp(),
+      const resultado = await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ordenRef)
+        if (!snapshot.exists()) throw new Error('La orden ya no existe.')
+        const actual = snapshot.data()
+        if (esTecnico && actual.tecnicoId !== user.uid) {
+          throw new Error('La orden ya no está asignada a tu usuario.')
+        }
+        if (esTecnico && actual.estado === 'entregado') {
+          throw new Error('No puedes cambiar el estimado de una orden entregada.')
+        }
+        const valorAnterior = actual.presupuesto ?? null
+        if (valorAnterior === presupuesto) return { cambio: false, numero: actual.numero as string }
+        const ahora = serverTimestamp()
+        transaction.update(ordenRef, {
+          presupuesto,
+          actualizadoEn: ahora,
+          ...(esTecnico ? { ultimaAlertaPresupuestoId: alertaRef.id } : {}),
+        })
+        if (esTecnico) {
+          transaction.set(alertaRef, {
+            orderId: orden.id,
+            numero: actual.numero,
+            equipo: actual.equipo,
+            estadoAnterior: actual.estado,
+            estadoNuevo: actual.estado,
+            tipo: 'presupuesto',
+            detalle: `Presupuesto actualizado: ${valorAnterior === null ? 'pendiente' : formatearCOP(valorAnterior)} → ${presupuesto === null ? 'pendiente' : formatearCOP(presupuesto)}.`,
+            usuarioNombre: perfil.nombre,
+            usuarioId: user.uid,
+            presupuesto,
+            creadoEn: ahora,
+            leida: false,
+            atendida: false,
+          })
+        }
+        return { cambio: true, numero: actual.numero as string }
       })
-      setAvisoAccion(`Presupuesto de ${orden.numero} actualizado.`)
+      setAvisoAccion(resultado.cambio
+        ? `Presupuesto de ${orden.numero} actualizado${esTecnico ? '; se notificó a recepción y administración.' : '.'}`
+        : `El presupuesto de ${orden.numero} no tuvo cambios.`)
       return true
     } catch (error) {
       console.error(`No se pudo actualizar el presupuesto de ${orden.numero}.`, error)
-      setAvisoAccion('No se pudo actualizar el presupuesto. Verifica las reglas de Firestore y tu conexión.')
+      setAvisoAccion(error instanceof Error && error.message.startsWith('La orden')
+        ? error.message
+        : `No se pudo actualizar el presupuesto. ${error instanceof Error ? error.message : 'Verifica las reglas de Firestore y tu conexión.'}`)
       return false
     } finally {
       setOrdenOcupada('')
@@ -630,7 +681,7 @@ export default function Tecnico() {
   }
 
   async function registrarAbono(orden: Orden, monto: number, tipo: TipoPago = 'abono') {
-    if (!user || !perfil || (!puedeVerTodas && (!esTecnico || !idsAsignados.has(orden.id)))) {
+    if (!user || !perfil || !puedeVerTodas) {
       setAvisoAccion('No tienes permiso para registrar abonos en esta orden.')
       return false
     }
@@ -647,9 +698,6 @@ export default function Tecnico() {
         const snapshot = await transaction.get(ordenRef)
         if (!snapshot.exists()) throw new Error('La orden ya no existe.')
         const actual = snapshot.data()
-        if (esTecnico && actual.tecnicoId !== user.uid) {
-          throw new Error('La orden ya no está asignada a tu usuario.')
-        }
         const totalActual = actual.totalAbonado ?? 0
         const totalNuevo = totalActual + monto
         if (!Number.isSafeInteger(totalActual) || totalActual < 0 || !Number.isSafeInteger(totalNuevo)) {
@@ -687,6 +735,61 @@ export default function Tecnico() {
       setAvisoAccion(error instanceof Error && error.message.startsWith('La ')
         ? error.message
         : 'No se pudo registrar el abono. Verifica las reglas de Firestore y tu conexión.')
+      return false
+    } finally {
+      setOrdenOcupada('')
+    }
+  }
+
+  async function editarAbono(orden: Orden, abonoId: string, monto: number) {
+    if (!user || perfil?.rol !== 'admin') {
+      setAvisoAccion('Solo administración puede corregir pagos registrados.')
+      return false
+    }
+    if (!Number.isSafeInteger(monto) || monto <= 0) {
+      setAvisoAccion('El monto corregido debe ser un valor entero mayor que cero.')
+      return false
+    }
+    setOrdenOcupada(orden.id)
+    setAvisoAccion('')
+    try {
+      await runTransaction(db, async transaction => {
+        const ordenRef = doc(db, 'repairOrders', orden.id)
+        const abonoRef = doc(db, 'repairOrders', orden.id, 'payments', abonoId)
+        const [ordenSnapshot, abonoSnapshot] = await Promise.all([
+          transaction.get(ordenRef),
+          transaction.get(abonoRef),
+        ])
+        if (!ordenSnapshot.exists() || !abonoSnapshot.exists()) {
+          throw new Error('La orden o el pago ya no existen.')
+        }
+        const datosOrden = ordenSnapshot.data()
+        const datosAbono = abonoSnapshot.data()
+        const totalAnterior = typeof datosOrden.totalAbonado === 'number' ? datosOrden.totalAbonado : 0
+        const totalNuevo = totalAnterior - datosAbono.monto + monto
+        if (!Number.isSafeInteger(totalNuevo) || totalNuevo < 0
+          || (typeof datosOrden.presupuesto === 'number' && totalNuevo > datosOrden.presupuesto)) {
+          throw new Error('El nuevo monto dejaría un total de pagos inválido para el presupuesto.')
+        }
+        transaction.update(ordenRef, {
+          totalAbonado: totalNuevo,
+          ultimoAbonoId: abonoId,
+          actualizadoEn: serverTimestamp(),
+        })
+        transaction.update(abonoRef, {
+          monto,
+          editadoEn: serverTimestamp(),
+          editadoPorId: user.uid,
+          editadoPorNombre: perfil.nombre,
+        })
+      })
+      setAvisoAccion(`El pago de ${orden.numero} fue corregido y el total abonado se recalculó.`)
+      return true
+    } catch (error) {
+      console.error(`No se pudo corregir el pago de ${orden.numero}.`, error)
+      setAvisoAccion(error instanceof Error
+        ? error.message
+        : 'No se pudo corregir el pago. Verifica las reglas de Firestore y tu conexión.')
       return false
     } finally {
       setOrdenOcupada('')
@@ -815,7 +918,10 @@ export default function Tecnico() {
                 onCambiarEstado={cambiarEstado} onGuardarRegistro={guardarRegistro}
                 onConfirmarRecepcion={confirmarRecepcion}
                 onGuardarPresupuesto={guardarPresupuesto}
-                onRegistrarAbono={registrarAbono} />)}
+                onRegistrarAbono={registrarAbono}
+                onEditarAbono={editarAbono}
+                mostrarPagos={puedeVerTodas}
+                esAdmin={perfil?.rol === 'admin'} />)}
           </div>}
     </section>
   )

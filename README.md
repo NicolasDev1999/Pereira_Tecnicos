@@ -27,16 +27,21 @@
 - El dashboard de **Estadísticas** está disponible solo para admin y abre en la semana actual; permite revisar órdenes por estado, entradas y entregas del periodo, clientes y abonos acumulados.
 - El comprobante compacto tipo tarjeta se puede imprimir o descargar como PDF; incluye los datos esenciales, sello de agua TP y QR de seguimiento, y se puede compartir por WhatsApp.
 - Las órdenes entregadas se pueden reabrir por garantía; conservan el número, el ID de cinta y el código de seguimiento, y el cambio queda en el historial.
+- Una orden reabierta por garantía queda marcada durante ese ciclo; al volver a entregarla no exige ni registra un segundo pago. La marca se limpia al completar la entrega y el historial conserva el detalle.
 - Al completar el pago, WhatsApp se abre con el total cancelado y el mismo ID de orden. El comprobante muestra el pago y un QR para consultar el estado.
 - Cada recibo incluye un código privado y un enlace `/consulta?codigo=...` para revisar el estado sin crear una cuenta. Publica las reglas actuales de `firestore.rules` en Firebase antes de probar esta consulta.
 - Para crear la primera orden, crea primero un cliente.
 - El administrador puede eliminar clientes sin órdenes asociadas, órdenes (incluyendo historial, pagos, custodia, alertas, seguimiento y notas técnicas) y perfiles de usuario, con confirmación. Al borrar un usuario, sus órdenes quedan sin técnico; su cuenta de Firebase Authentication no se elimina desde la aplicación web.
+- Solo admin puede corregir los datos de una orden desde **Corregir datos**: cliente, equipos y cantidades, detalles de recepción, falla, prioridad, fecha estimada y presupuesto. El estado, su historial, el número y el código de seguimiento no se editan; el seguimiento público se sincroniza con las correcciones.
+- Admin también puede editar los datos maestros de clientes, conservando la unicidad del teléfono. Las órdenes existentes guardan una copia histórica del contacto; para actualizar esa copia, corrige la orden y vuelve a seleccionar el cliente.
+- Admin puede corregir el monto de un pago ya registrado; queda el nombre y la fecha de la corrección y se recalcula el total abonado. Recepción conserva el registro normal de pagos.
 
 ## Técnicos
 - Admin crea cuentas con rol `tecnico` en **Usuarios**. En **Órdenes**, admin y recepción asignan las órdenes a técnicos activos.
 - El rol `tecnico` ve únicamente sus órdenes asignadas y puede avanzar el trabajo de recibido a diagnóstico, reparación, espera de repuesto y listo.
 - Cada cambio de estado queda en el historial. Al marcarse entregada, sale de **Mis órdenes** y pasa a **Entregadas**; el técnico puede archivarla desde allí.
 - El técnico puede solicitar un repuesto describiéndolo; queda una alerta amarilla para administración y recepción. Si marca el equipo como no reparable, la alerta es roja y recepción puede registrar su devolución.
+- El técnico puede editar únicamente el presupuesto estimado; no ve ni registra abonos ni puede marcar pago completo. Cada cambio del presupuesto genera una alerta para administración y recepción. Admin y recepción conservan la gestión de pagos.
 - Administración y recepción reciben alertas persistentes dentro de la aplicación cuando el técnico cambia el estado. La bandeja funciona en tiempo real mientras haya conexión.
 - El espacio del técnico busca por recibo, código de cliente, nombre, teléfono, correo, equipo o falla.
 - Cada técnico puede guardar notas privadas por orden y archivar/restaurar personalmente las órdenes entregadas; esto no las elimina ni las oculta a recepción/admin.

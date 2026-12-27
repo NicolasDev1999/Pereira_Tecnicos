@@ -7,6 +7,16 @@ export function codigoCortoOrden(numero: string) {
   return partes ? `${partes[1].slice(-2)}-${partes[2]}` : numero
 }
 
+export function tokensBusqueda(texto: string) {
+  return [...new Set(texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/).filter(palabra => palabra.length > 1))]
+}
+
+export function codigoSeguimientoValido(codigo: string) {
+  return /^[A-F0-9]{32}$/.test(codigo)
+    || /^TP-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/.test(codigo)
+}
+
 export function formatearTelefono(telefono: string) {
   const digitos = telefono.replace(/\D/g, '')
   if (digitos.length === 12 && digitos.startsWith('57')) {

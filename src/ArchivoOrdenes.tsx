@@ -114,6 +114,7 @@ export default function ArchivoOrdenes() {
           entregadoEn: null,
           actualizadoEn: ahora,
           ultimaHistoriaId: historialRef.id,
+          garantiaActiva: true,
         })
         transaction.set(historialRef, {
           estadoAnterior: 'entregado',
@@ -219,6 +220,7 @@ export default function ArchivoOrdenes() {
                       </div>
                       <div className="flex flex-wrap gap-3">
                         <Link className="text-orange-300 underline" to={`/ordenes/${orden.id}/comprobante`}>Comprobante</Link>
+                        {perfil?.rol === 'admin' && <Link className="text-orange-300 underline" to={`/ordenes/${orden.id}/editar`}>Corregir datos</Link>}
                         <button className="text-sm text-orange-300 underline" disabled={ocupada === orden.id}
                           onClick={() => void reabrirPorGarantia(orden)}>
                           {ocupada === orden.id ? 'Procesando…' : 'Reabrir por garantía'}

@@ -11,6 +11,7 @@ interface Abono {
   usuarioNombre: string
   creadoEn: Timestamp | Date | null
   tipo?: TipoPago
+  editadoPorNombre?: string
 }
 
 function fechaHoraTexto(valor: Timestamp | Date | null) {
@@ -20,18 +21,23 @@ function fechaHoraTexto(valor: Timestamp | Date | null) {
 }
 
 export default function FinanzasOrden({
-  ordenId, presupuesto, totalAbonado, ocupado, onGuardarPresupuesto, onRegistrarAbono,
+  ordenId, presupuesto, totalAbonado, ocupado, mostrarPagos, esAdmin,
+  onGuardarPresupuesto, onRegistrarAbono, onEditarAbono,
 }: {
   ordenId: string
   presupuesto: number | null
   totalAbonado: number
   ocupado: boolean
+  mostrarPagos: boolean
+  esAdmin: boolean
   onGuardarPresupuesto: (valor: number | null) => Promise<boolean>
   onRegistrarAbono: (monto: number, tipo: TipoPago) => Promise<boolean>
+  onEditarAbono: (id: string, monto: number) => Promise<boolean>
 }) {
   const [presupuestoTexto, setPresupuestoTexto] = useState(presupuesto === null ? '' : String(presupuesto))
   const [abonoTexto, setAbonoTexto] = useState('')
   const [abonos, setAbonos] = useState<Abono[] | null>(null)
+  const [abonoEditando, setAbonoEditando] = useState<{ id: string; monto: string } | null>(null)
   const [aviso, setAviso] = useState('')
   const saldo = presupuesto === null ? null : presupuesto - totalAbonado
 
@@ -39,20 +45,27 @@ export default function FinanzasOrden({
     setPresupuestoTexto(presupuesto === null ? '' : String(presupuesto))
   }, [presupuesto])
 
-  useEffect(() => onSnapshot(
-    query(collection(db, 'repairOrders', ordenId, 'payments'), orderBy('creadoEn', 'desc')),
-    snapshot => {
-      setAbonos(snapshot.docs.map(documento => ({
-        id: documento.id,
-        ...documento.data({ serverTimestamps: 'estimate' }),
-      } as Abono)))
-      setAviso('')
-    },
-    error => {
-      console.error(`No se pudo cargar el historial de abonos de la orden ${ordenId}.`, error)
-      setAbonos([])
-      setAviso('No se pudo cargar el historial de abonos. Verifica las reglas de Firestore.')
-    }), [ordenId])
+  useEffect(() => {
+    if (!mostrarPagos) {
+      setAbonos(null)
+      return
+    }
+    return onSnapshot(
+      query(collection(db, 'repairOrders', ordenId, 'payments'), orderBy('creadoEn', 'desc')),
+      snapshot => {
+        setAbonos(snapshot.docs.map(documento => ({
+          id: documento.id,
+          ...documento.data({ serverTimestamps: 'estimate' }),
+        } as Abono)))
+        setAviso('')
+      },
+      error => {
+        console.error(`No se pudo cargar el historial de abonos de la orden ${ordenId}.`, error)
+        setAbonos([])
+        setAviso('No se pudo cargar el historial de abonos. Verifica las reglas de Firestore.')
+      },
+    )
+  }, [ordenId, mostrarPagos])
 
   async function guardarPresupuesto(evento: FormEvent<HTMLFormElement>) {
     evento.preventDefault()
@@ -97,34 +110,47 @@ export default function FinanzasOrden({
     setAviso('')
     await onRegistrarAbono(restante, 'pago_completo')
   }
+  async function guardarEdicionAbono(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    if (!abonoEditando || !esAdmin) return
+    const monto = Number(abonoEditando.monto)
+    if (!Number.isSafeInteger(monto) || monto <= 0) {
+      setAviso('El monto corregido debe ser un valor entero mayor que cero.')
+      return
+    }
+    setAviso('')
+    if (await onEditarAbono(abonoEditando.id, monto)) setAbonoEditando(null)
+  }
   const pagadoCompleto = presupuesto !== null && totalAbonado >= presupuesto
 
   return (
     <section className="grid gap-4 rounded-xl border border-white/10 bg-black/15 p-4" aria-live="polite">
       <div>
         <p className="eyebrow">Presupuesto y pagos</p>
-        <div className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
-          <p><strong>Presupuesto:</strong><br />{presupuesto === null ? 'Pendiente' : formatearCOP(presupuesto)}</p>
-          <p><strong>Total abonado:</strong><br />{formatearCOP(totalAbonado)}</p>
-          {saldo !== null && <p>
-            <strong>{saldo >= 0 ? 'Saldo pendiente:' : 'Excedente abonado:'}</strong><br />
-            {formatearCOP(Math.abs(saldo))}
-          </p>}
-        </div>
+        {mostrarPagos
+          ? <div className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
+            <p><strong>Presupuesto:</strong><br />{presupuesto === null ? 'Pendiente' : formatearCOP(presupuesto)}</p>
+            <p><strong>Total abonado:</strong><br />{formatearCOP(totalAbonado)}</p>
+            {saldo !== null && <p>
+              <strong>{saldo >= 0 ? 'Saldo pendiente:' : 'Excedente abonado:'}</strong><br />
+              {formatearCOP(Math.abs(saldo))}
+            </p>}
+          </div>
+          : <p className="mt-2 text-sm"><strong>Estimado:</strong> {presupuesto === null ? 'Pendiente' : formatearCOP(presupuesto)}</p>}
       </div>
 
       <form onSubmit={guardarPresupuesto} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-        <label className="text-sm">Editar presupuesto (COP)
+        <label className="text-sm">{mostrarPagos ? 'Editar presupuesto (COP)' : 'Editar estimado (COP)'}
           <input className="campo mt-1" type="number" min="0" step="1"
             value={presupuestoTexto} onChange={evento => setPresupuestoTexto(evento.target.value)}
             placeholder="Dejar vacío si está pendiente" />
         </label>
         <button type="submit" className="boton-secundario" disabled={ocupado}>
-          Guardar presupuesto
+          {mostrarPagos ? 'Guardar presupuesto' : 'Guardar estimado'}
         </button>
       </form>
 
-      <form onSubmit={registrarAbono} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+      {mostrarPagos && <form onSubmit={registrarAbono} className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
         <label className="text-sm">Registrar abono parcial (COP, pesos enteros)
           <input className="campo mt-1" type="number" min="1" step="1" required
             value={abonoTexto} onChange={evento => setAbonoTexto(evento.target.value)}
@@ -133,9 +159,9 @@ export default function FinanzasOrden({
         <button type="submit" className="boton-secundario" disabled={ocupado || !abonoTexto}>
           {ocupado ? 'Guardando…' : 'Registrar abono'}
         </button>
-      </form>
+      </form>}
 
-      <label className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
+      {mostrarPagos && <label className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
         <input type="checkbox" className="mt-1 accent-emerald-400"
           checked={pagadoCompleto}
           disabled={ocupado || presupuesto === null || pagadoCompleto}
@@ -152,11 +178,11 @@ export default function FinanzasOrden({
                 : `Al confirmar, se registrará el saldo restante de ${formatearCOP(Math.max(0, saldo ?? 0))} como pago completo.`}
           </span>
         </span>
-      </label>
+      </label>}
 
       {aviso && <p role="status" className="text-sm text-amber-300">{aviso}</p>}
 
-      <div className="border-t border-white/10 pt-3">
+      {mostrarPagos && <div className="border-t border-white/10 pt-3">
         <h3 className="text-sm font-semibold">Historial de abonos</h3>
         {abonos === null
           ? <p className="mt-2 text-sm text-stone-400">Cargando abonos…</p>
@@ -165,11 +191,32 @@ export default function FinanzasOrden({
             : <ol className="mt-2 grid gap-2">
               {abonos.map(abono =>
                 <li key={abono.id} className="flex flex-wrap justify-between gap-2 border-l-2 border-emerald-500/50 pl-3 text-sm">
-                  <span>{abono.tipo === 'pago_completo' ? 'Pago completo' : 'Abono'} · {formatearCOP(abono.monto)} · {abono.usuarioNombre}</span>
-                  <time className="text-stone-400">{fechaHoraTexto(abono.creadoEn)}</time>
+                  {abonoEditando?.id === abono.id
+                    ? <form onSubmit={guardarEdicionAbono} className="flex flex-wrap items-end gap-2">
+                      <label>Monto corregido (COP)
+                        <input className="campo mt-1" type="number" min="1" step="1" required
+                          value={abonoEditando.monto}
+                          onChange={evento => setAbonoEditando({ ...abonoEditando, monto: evento.target.value })} />
+                      </label>
+                      <button className="boton-secundario" disabled={ocupado}>Guardar</button>
+                      <button type="button" className="text-sm underline" disabled={ocupado}
+                        onClick={() => setAbonoEditando(null)}>Cancelar</button>
+                    </form>
+                    : <div>
+                      <span>{abono.tipo === 'pago_completo' ? 'Pago completo' : 'Abono'} · {formatearCOP(abono.monto)} · {abono.usuarioNombre}</span>
+                      {abono.editadoPorNombre && <p className="mt-1 text-xs text-amber-300">Corregido por {abono.editadoPorNombre}</p>}
+                      {esAdmin && <button type="button" className="ml-2 text-xs text-orange-300 underline"
+                        disabled={ocupado}
+                        onClick={() => setAbonoEditando({ id: abono.id, monto: String(abono.monto) })}>
+                        Editar pago
+                      </button>}
+                    </div>}
+                  {!abonoEditando || abonoEditando.id !== abono.id
+                    ? <time className="text-stone-400">{fechaHoraTexto(abono.creadoEn)}</time>
+                    : null}
                 </li>)}
             </ol>}
-      </div>
+      </div>}
     </section>
   )
 }
